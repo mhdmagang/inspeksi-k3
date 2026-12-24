@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { KATEGORI_LABEL, formatTanggalID } from '../lib/helpers'
+import CustomSelect from '../components/CustomSelect'
 import MediaLightbox from '../components/MediaLightbox'
 import {
   DonutChartCard,
@@ -199,8 +200,8 @@ export default function Dashboard() {
   const [downloadingKey, setDownloadingKey] = useState('')
   const [lightboxMedia, setLightboxMedia] = useState(null)
 
-  const todayStr = getTodayLocal()
-  const currentYear = String(new Date().getFullYear())
+  const [todayStr] = useState(() => getTodayLocal())
+  const currentYear = todayStr.slice(0, 4)
 
   useEffect(() => {
     let active = true
@@ -288,6 +289,18 @@ export default function Dashboard() {
     })
     return Array.from(years).sort((a, b) => b.localeCompare(a))
   }, [enrichedInspections, currentYear])
+
+  const periodeOptions = useMemo(
+    () => [
+      { value: 'last12', label: '12 Bulan Terakhir' },
+      { value: 'all', label: 'Semua Tahun' },
+      ...yearOptions.map((yr) => ({
+        value: yr,
+        label: `Tahun ${yr}`,
+      })),
+    ],
+    [yearOptions]
+  )
 
   const last12Months = useMemo(() => getLast12MonthsList(), [])
   const last12Keys = useMemo(() => new Set(last12Months.map((m) => m.key)), [last12Months])
@@ -645,12 +658,6 @@ export default function Dashboard() {
     }
   }
 
-  function handleJumpToPerluPerbaikan() {
-    setFilterStatus((prev) => (prev === 'Perlu Perbaikan' ? 'semua' : 'Perlu Perbaikan'))
-    const target = document.getElementById('daftar-inspeksi')
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
-
   const animKey = `${filterPeriode}-${filterBulan}-${filterAlat}-${filterStatus}`
 
   if (loading) {
@@ -687,7 +694,7 @@ export default function Dashboard() {
   return (
     <main className="mx-auto max-w-6xl space-y-5 px-3 py-5 sm:space-y-6 sm:px-4 sm:py-7">
       {/* Header & 4 Box Filter */}
-      <section className="card-enter rounded-2xl border border-green-100 bg-white p-4 shadow-sm sm:p-5">
+      <section className="card-enter relative z-30 rounded-2xl border border-green-100 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 h-10 w-1.5 shrink-0 rounded-full bg-gradient-to-b from-green-700 to-green-500" />
@@ -756,95 +763,82 @@ export default function Dashboard() {
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
             {/* 1. Periode / Tahun */}
             <div>
-              <label htmlFor="filter-periode" className="mb-1 block text-[11px] font-medium text-slate-500">
+              <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Periode / Tahun
-              </label>
-              <select
-                id="filter-periode"
+              </span>
+              <CustomSelect
                 value={filterPeriode}
-                onChange={(e) => handlePeriodeChange(e.target.value)}
-                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none sm:text-sm"
-              >
-                <option value="last12">12 Bulan Terakhir</option>
-                <option value="all">Semua Tahun</option>
-                {yearOptions.map((yr) => (
-                  <option key={yr} value={yr}>
-                    Tahun {yr}
-                  </option>
-                ))}
-              </select>
+                options={periodeOptions}
+                onChange={handlePeriodeChange}
+                align="left"
+                shape="pill"
+                ariaLabel="Filter periode atau tahun"
+                buttonClassName="min-h-10 text-xs sm:text-sm"
+              />
             </div>
 
             {/* 2. Bulan */}
-            <div>
-              <label htmlFor="filter-bulan" className="mb-1 block text-[11px] font-medium text-slate-500">
+            <div
+              title={
+                filterPeriode === 'last12'
+                  ? 'Pilih Tahun tertentu atau Semua Tahun untuk mengaktifkan filter bulan'
+                  : 'Pilih bulan'
+              }
+            >
+              <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Bulan
-              </label>
-              <select
-                id="filter-bulan"
+              </span>
+              <CustomSelect
                 value={filterBulan}
+                options={BULAN_OPTIONS}
                 disabled={filterPeriode === 'last12'}
-                onChange={(e) => {
-                  setFilterBulan(e.target.value)
+                onChange={(val) => {
+                  setFilterBulan(val)
                   setVisibleRows(15)
                 }}
-                title={
-                  filterPeriode === 'last12'
-                    ? 'Pilih Tahun tertentu atau Semua Tahun untuk mengaktifkan filter bulan'
-                    : 'Pilih bulan'
-                }
-                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 sm:text-sm"
-              >
-                {BULAN_OPTIONS.map((b) => (
-                  <option key={b.value} value={b.value}>
-                    {b.label}
-                  </option>
-                ))}
-              </select>
+                align="right"
+                shape="pill"
+                ariaLabel="Filter bulan"
+                buttonClassName="min-h-10 text-xs sm:text-sm"
+              />
             </div>
 
             {/* 3. Alat */}
             <div>
-              <label htmlFor="filter-alat" className="mb-1 block text-[11px] font-medium text-slate-500">
+              <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Jenis Alat
-              </label>
-              <select
-                id="filter-alat"
+              </span>
+              <CustomSelect
                 value={filterAlat}
-                onChange={(e) => {
-                  setFilterAlat(e.target.value)
+                options={ALAT_OPTIONS}
+                onChange={(val) => {
+                  setFilterAlat(val)
                   setVisibleRows(15)
                 }}
-                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none sm:text-sm"
-              >
-                {ALAT_OPTIONS.map((a) => (
-                  <option key={a.value} value={a.value}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
+                align="left"
+                shape="pill"
+                ariaLabel="Filter jenis alat"
+                buttonClassName="min-h-10 text-xs sm:text-sm"
+              />
             </div>
 
             {/* 4. Status */}
             <div>
-              <label htmlFor="filter-status" className="mb-1 block text-[11px] font-medium text-slate-500">
+              <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Status Hasil
-              </label>
-              <select
-                id="filter-status"
+              </span>
+              <CustomSelect
                 value={filterStatus}
-                onChange={(e) => {
-                  setFilterStatus(e.target.value)
+                options={STATUS_OPTIONS}
+                onChange={(val) => {
+                  setFilterStatus(val)
                   setVisibleRows(15)
                 }}
-                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none sm:text-sm"
-              >
-                {STATUS_OPTIONS.map((s) => (
-                  <option key={s.value} value={s.value}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
+                align="right"
+                shape="pill"
+                ariaLabel="Filter status hasil"
+                buttonClassName="min-h-10 text-xs sm:text-sm"
+              />
             </div>
           </div>
 
@@ -873,10 +867,10 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* 5 Kartu KPI */}
+      {/* 5 Kartu KPI (Statis — tidak bisa diklik) */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {/* KPI 1: Total Aset (Solid Hijau Clariant) */}
-        <div className="card-enter col-span-2 flex flex-col justify-between rounded-2xl bg-gradient-to-br from-green-800 to-green-700 p-4 text-white shadow-sm transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-md sm:col-span-1">
+        <div className="card-enter col-span-2 flex flex-col justify-between rounded-2xl bg-gradient-to-br from-green-800 to-green-700 p-4 text-white shadow-sm sm:col-span-1">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-green-100">
               Total Aset
@@ -891,7 +885,7 @@ export default function Dashboard() {
 
         {/* KPI 2: Sudah Diinspeksi */}
         <div
-          className="card-enter flex flex-col justify-between rounded-2xl border border-teal-200 bg-teal-50/80 p-4 transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm"
+          className="card-enter flex flex-col justify-between rounded-2xl border border-teal-200 bg-teal-50/80 p-4"
           style={{ animationDelay: '40ms' }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -910,16 +904,8 @@ export default function Dashboard() {
         </div>
 
         {/* KPI 3: Laik */}
-        <button
-          type="button"
-          onClick={() => setFilterStatus((prev) => (prev === 'Laik' ? 'semua' : 'Laik'))}
-          className={`card-enter flex flex-col justify-between rounded-2xl border border-green-200 bg-green-50 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
-            filterStatus === 'Laik'
-              ? 'ring-2 ring-green-600'
-              : filterStatus === 'Perlu Perbaikan'
-                ? 'opacity-55 hover:opacity-100'
-                : ''
-          }`}
+        <div
+          className="card-enter flex flex-col justify-between rounded-2xl border border-green-200 bg-green-50 p-4"
           style={{ animationDelay: '80ms' }}
         >
           <div className="flex w-full items-center justify-between gap-2">
@@ -931,19 +917,11 @@ export default function Dashboard() {
             <span className="ml-1.5 text-xs font-semibold text-green-700">({laikPct}%)</span>
           </p>
           <p className="mt-1 text-[11px] text-green-700">{unitStats.laikTx} cek laik</p>
-        </button>
+        </div>
 
         {/* KPI 4: Perlu Perbaikan */}
-        <button
-          type="button"
-          onClick={handleJumpToPerluPerbaikan}
-          className={`card-enter flex flex-col justify-between rounded-2xl border border-red-200 bg-red-50/90 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
-            filterStatus === 'Perlu Perbaikan'
-              ? 'ring-2 ring-red-500'
-              : filterStatus === 'Laik'
-                ? 'opacity-55 hover:opacity-100'
-                : ''
-          }`}
+        <div
+          className="card-enter flex flex-col justify-between rounded-2xl border border-red-200 bg-red-50/90 p-4"
           style={{ animationDelay: '120ms' }}
         >
           <div className="flex w-full items-center justify-between gap-2">
@@ -957,11 +935,11 @@ export default function Dashboard() {
             <span className="ml-1.5 text-xs font-semibold text-red-600">({perluPct}%)</span>
           </p>
           <p className="mt-1 text-[11px] text-red-600">{unitStats.perluTx} cek temuan</p>
-        </button>
+        </div>
 
         {/* KPI 5: Belum Diinspeksi */}
         <div
-          className="card-enter flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/90 p-4 transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm"
+          className="card-enter flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/90 p-4"
           style={{ animationDelay: '160ms' }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -1118,7 +1096,7 @@ export default function Dashboard() {
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
-            Dari master APAR & cairan Kotak P3K terbaru
+            Dari master APAR &amp; cairan Kotak P3K terbaru
           </span>
         </div>
 
