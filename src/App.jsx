@@ -29,7 +29,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
-      <div className="min-h-screen bg-slate-50 text-slate-900">
+      <div className="min-h-screen bg-green-50/40 text-slate-900">
         <Navbar session={session} />
         <Routes>
           <Route path="/" element={<Navigate to="/form" replace />} />

@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ShieldCheck, LogOut } from 'lucide-react'
+import { LogOut } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 
 export default function Navbar({ session }) {
@@ -9,8 +9,8 @@ export default function Navbar({ session }) {
   const navClass = (path) =>
     `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
       location.pathname.startsWith(path)
-        ? 'bg-emerald-600 text-white'
-        : 'text-slate-700 hover:bg-slate-100'
+        ? 'bg-green-700 text-white'
+        : 'text-slate-700 hover:bg-green-50 hover:text-green-800'
     }`
 
   async function handleLogout() {
@@ -19,11 +19,10 @@ export default function Navbar({ session }) {
   }
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur print:hidden">
+    <header className="sticky top-0 z-30 border-b-2 border-green-600 bg-white/95 backdrop-blur print:hidden">
       <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
         <Link to="/form" className="flex items-center gap-2 font-bold text-slate-900">
-          <ShieldCheck className="h-6 w-6 text-emerald-600" />
-          <span>Inspeksi K3</span>
+          <img src="/logo-clariant.jpeg" alt="Clariant" className="h-7 w-auto object-contain sm:h-8" />
         </Link>
 
         <nav className="flex items-center gap-1.5 sm:gap-2">
