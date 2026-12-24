@@ -1,119 +1,1454 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Download,
+  ExternalLink,
+  Filter,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  PenTool,
+  RefreshCw,
+  RotateCcw,
+  Search,
+} from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { KATEGORI_LABEL } from '../lib/helpers'
+import { KATEGORI_LABEL, formatTanggalID } from '../lib/helpers'
+import MediaLightbox from '../components/MediaLightbox'
+import {
+  DonutChartCard,
+  HorizontalStackedBarChart,
+  StackedColumnChart,
+  exportAllChartsPng,
+  exportSingleChartPng,
+} from '../components/DashboardCharts'
+
+const BULAN_OPTIONS = [
+  { value: 'all', label: 'Semua Bulan', short: 'Semua' },
+  { value: '01', label: 'Januari', short: 'Jan' },
+  { value: '02', label: 'Februari', short: 'Feb' },
+  { value: '03', label: 'Maret', short: 'Mar' },
+  { value: '04', label: 'April', short: 'Apr' },
+  { value: '05', label: 'Mei', short: 'Mei' },
+  { value: '06', label: 'Juni', short: 'Jun' },
+  { value: '07', label: 'Juli', short: 'Jul' },
+  { value: '08', label: 'Agustus', short: 'Agu' },
+  { value: '09', label: 'September', short: 'Sep' },
+  { value: '10', label: 'Oktober', short: 'Okt' },
+  { value: '11', label: 'November', short: 'Nov' },
+  { value: '12', label: 'Desember', short: 'Des' },
+]
+
+const ALAT_OPTIONS = [
+  { value: 'semua', label: 'Semua Alat' },
+  { value: 'apar', label: 'APAR' },
+  { value: 'hydrant', label: 'Hydrant' },
+  { value: 'p3k', label: 'Kotak P3K' },
+]
+
+const STATUS_OPTIONS = [
+  { value: 'semua', label: 'Semua Status' },
+  { value: 'Laik', label: 'Laik' },
+  { value: 'Perlu Perbaikan', label: 'Perlu Perbaikan' },
+]
+
+function toLocalDateStr(dateObj) {
+  const y = dateObj.getFullYear()
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0')
+  const d = String(dateObj.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function getTodayLocal() {
+  return toLocalDateStr(new Date())
+}
+
+function formatClockLocal(dateObj) {
+  const h = String(dateObj.getHours()).padStart(2, '0')
+  const min = String(dateObj.getMinutes()).padStart(2, '0')
+  return `${h}:${min}`
+}
+
+function getEffectiveDateStr(row) {
+  const customDate = row?.hasil_cek?.tanggal_pengecekan
+  if (typeof customDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(customDate)) {
+    return customDate.slice(0, 10)
+  }
+  if (row?.tanggal_inspeksi) {
+    const parsed = new Date(row.tanggal_inspeksi)
+    if (!Number.isNaN(parsed.getTime())) {
+      return toLocalDateStr(parsed)
+    }
+  }
+  return ''
+}
+
+function getLast12MonthsList() {
+  const now = new Date()
+  const list = []
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const bulanObj = BULAN_OPTIONS.find((b) => b.value === m)
+    const yy = String(y).slice(2)
+    list.push({
+      key: `${y}-${m}`,
+      label: `${bulanObj?.label || m} ${y}`,
+      shortLabel: `${bulanObj?.short || m} '${yy}`,
+    })
+  }
+  return list
+}
+
+function getDaysDiff(targetDateStr, todayStr) {
+  const t1 = new Date(`${todayStr}T00:00:00`).getTime()
+  const t2 = new Date(`${targetDateStr}T00:00:00`).getTime()
+  return Math.round((t2 - t1) / 86400000)
+}
+
+function ringkasTemuan(row, todayStr) {
+  const hasil = row?.hasil_cek || {}
+  const jenis = hasil._jenis
+  const temuan = []
+
+  if (jenis === 'apar') {
+    Object.entries(hasil.items || {}).forEach(([label, val]) => {
+      if (val === 'Tidak') temuan.push(label)
+    })
+  } else if (jenis === 'hydrant') {
+    Object.entries(hasil.items || {}).forEach(([label, val]) => {
+      if (val === 'Tidak OK') temuan.push(label)
+    })
+  } else if (jenis === 'p3k') {
+    Object.entries(hasil.items || {}).forEach(([nama, detail]) => {
+      const aktual = Number(detail?.aktual ?? 0)
+      const standar = Number(detail?.standar ?? 0)
+      if (aktual < standar) temuan.push(`${nama} (${aktual}/${standar})`)
+    })
+    Object.entries(hasil.kadaluarsa || {}).forEach(([nama, expDate]) => {
+      if (expDate && expDate < todayStr) temuan.push(`${nama} kedaluwarsa`)
+    })
+  } else {
+    Object.entries(hasil).forEach(([label, val]) => {
+      if (val === 'Tidak OK') temuan.push(label)
+    })
+  }
+
+  return temuan
+}
+
+async function fetchDashboardData() {
+  const assetPromise = supabase.from('assets').select('*')
+
+  const insPromise = (async () => {
+    const batchSize = 1000
+    const allRows = []
+    for (let page = 0; page < 10; page++) {
+      const from = page * batchSize
+      const to = from + batchSize - 1
+      const { data, error } = await supabase
+        .from('inspections')
+        .select(
+          'id, asset_id, inspector_name, tanggal_inspeksi, status_hasil, hasil_cek, catatan, foto_url, assets(kode_alat, nama_alat, kategori, lokasi, spesifikasi)'
+        )
+        .order('tanggal_inspeksi', { ascending: false })
+        .range(from, to)
+
+      if (error) return { data: null, error }
+      if (data && data.length > 0) {
+        allRows.push(...data)
+      }
+      if (!data || data.length < batchSize) break
+    }
+    return { data: allRows, error: null }
+  })()
+
+  const [assetRes, insRes] = await Promise.all([assetPromise, insPromise])
+  if (assetRes.error) throw new Error(`Gagal memuat data alat: ${assetRes.error.message}`)
+  if (insRes.error) throw new Error(`Gagal memuat data inspeksi: ${insRes.error.message}`)
+
+  return {
+    assets: assetRes.data || [],
+    inspections: insRes.data || [],
+  }
+}
 
 export default function Dashboard() {
   const [assets, setAssets] = useState([])
   const [inspections, setInspections] = useState([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [fetchError, setFetchError] = useState('')
+  const [lastUpdated, setLastUpdated] = useState('')
+
+  // 4 Box Filter
+  const [filterPeriode, setFilterPeriode] = useState('last12') // 'last12' | 'all' | '2026' | ...
+  const [filterBulan, setFilterBulan] = useState('all') // 'all' | '01'..'12'
+  const [filterAlat, setFilterAlat] = useState('semua') // 'semua' | 'apar' | 'hydrant' | 'p3k'
+  const [filterStatus, setFilterStatus] = useState('semua') // 'semua' | 'Laik' | 'Perlu Perbaikan'
+
+  // UI state
+  const [searchText, setSearchText] = useState('')
+  const [visibleRows, setVisibleRows] = useState(15)
+  const [showAllExpiry, setShowAllExpiry] = useState(false)
+  const [downloadingKey, setDownloadingKey] = useState('')
+  const [lightboxMedia, setLightboxMedia] = useState(null)
+
+  const todayStr = getTodayLocal()
+  const currentYear = String(new Date().getFullYear())
 
   useEffect(() => {
-    async function load() {
-      setLoading(true)
-      const [assetRes, insRes] = await Promise.all([
-        supabase.from('assets').select('*'),
-        supabase
-          .from('inspections')
-          .select('id, inspector_name, tanggal_inspeksi, status_hasil, assets(kode_alat, kategori, lokasi)')
-          .order('tanggal_inspeksi', { ascending: false })
-          .limit(30),
-      ])
-      setAssets(assetRes.data || [])
-      setInspections(insRes.data || [])
-      setLoading(false)
+    let active = true
+    ;(async () => {
+      try {
+        const result = await fetchDashboardData()
+        if (!active) return
+        setAssets(result.assets)
+        setInspections(result.inspections)
+        setLastUpdated(formatClockLocal(new Date()))
+        setFetchError('')
+      } catch (err) {
+        if (!active) return
+        setFetchError(err.message || 'Gagal memuat data dashboard.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+
+    return () => {
+      active = false
     }
-    load()
   }, [])
 
-  if (loading) {
-    return <p className="p-8 text-center text-sm text-slate-500">Memuat dashboard...</p>
+  async function handleRefresh() {
+    setRefreshing(true)
+    setFetchError('')
+    try {
+      const result = await fetchDashboardData()
+      setAssets(result.assets)
+      setInspections(result.inspections)
+      setLastUpdated(formatClockLocal(new Date()))
+    } catch (err) {
+      setFetchError(err.message || 'Gagal menyegarkan data.')
+    } finally {
+      setRefreshing(false)
+    }
   }
 
-  const totalLaik = assets.filter((a) => a.status === 'Laik').length
-  const perluTindakan = assets.filter((a) => a.status !== 'Laik').length
+  function handlePeriodeChange(val) {
+    setFilterPeriode(val)
+    if (val === 'last12') {
+      setFilterBulan('all')
+    }
+    setVisibleRows(15)
+  }
+
+  function handleResetFilters() {
+    setFilterPeriode('last12')
+    setFilterBulan('all')
+    setFilterAlat('semua')
+    setFilterStatus('semua')
+    setSearchText('')
+    setVisibleRows(15)
+  }
+
+  const isFilterModified =
+    filterPeriode !== 'last12' ||
+    filterBulan !== 'all' ||
+    filterAlat !== 'semua' ||
+    filterStatus !== 'semua'
+
+  // Normalisasi tanggal efektif & sort desc
+  const enrichedInspections = useMemo(() => {
+    return inspections
+      .map((row) => ({
+        ...row,
+        effectiveDate: getEffectiveDateStr(row),
+      }))
+      .sort((a, b) => {
+        if (b.effectiveDate !== a.effectiveDate) {
+          return b.effectiveDate.localeCompare(a.effectiveDate)
+        }
+        return String(b.tanggal_inspeksi || '').localeCompare(String(a.tanggal_inspeksi || ''))
+      })
+  }, [inspections])
+
+  // Daftar tahun otomatis dari data + tahun berjalan
+  const yearOptions = useMemo(() => {
+    const years = new Set([currentYear])
+    enrichedInspections.forEach((row) => {
+      if (row.effectiveDate && row.effectiveDate.length >= 4) {
+        years.add(row.effectiveDate.slice(0, 4))
+      }
+    })
+    return Array.from(years).sort((a, b) => b.localeCompare(a))
+  }, [enrichedInspections, currentYear])
+
+  const last12Months = useMemo(() => getLast12MonthsList(), [])
+  const last12Keys = useMemo(() => new Set(last12Months.map((m) => m.key)), [last12Months])
+
+  // Aset yang cocok dengan filter jenis alat
+  const assetsByCategory = useMemo(() => {
+    if (filterAlat === 'semua') return assets
+    return assets.filter((a) => a.kategori === filterAlat)
+  }, [assets, filterAlat])
+
+  // Inspeksi yang cocok dengan Filter 1 (Periode), Filter 2 (Bulan), dan Filter 3 (Alat)
+  const periodInspections = useMemo(() => {
+    return enrichedInspections.filter((row) => {
+      const kat = row.assets?.kategori
+      if (filterAlat !== 'semua' && kat !== filterAlat) return false
+
+      const dateStr = row.effectiveDate
+      if (!dateStr) return false
+      const ym = dateStr.slice(0, 7)
+      const yr = dateStr.slice(0, 4)
+      const mo = dateStr.slice(5, 7)
+
+      if (filterPeriode === 'last12') {
+        if (!last12Keys.has(ym)) return false
+      } else if (filterPeriode !== 'all') {
+        if (yr !== filterPeriode) return false
+      }
+
+      if (filterPeriode !== 'last12' && filterBulan !== 'all' && mo !== filterBulan) {
+        return false
+      }
+
+      return true
+    })
+  }, [enrichedInspections, filterAlat, filterPeriode, filterBulan, last12Keys])
+
+  // Inspeksi yang juga tersaring Filter 4 (Status)
+  const filteredInspections = useMemo(() => {
+    if (filterStatus === 'semua') return periodInspections
+    return periodInspections.filter((row) => row.status_hasil === filterStatus)
+  }, [periodInspections, filterStatus])
+
+  // Status terakhir per unit aset unik dalam periode filter
+  const unitStats = useMemo(() => {
+    const latestByAsset = new Map()
+    periodInspections.forEach((row) => {
+      if (row.asset_id && !latestByAsset.has(row.asset_id)) {
+        latestByAsset.set(row.asset_id, row)
+      }
+    })
+
+    const buildCatStats = (catAssets) => {
+      let laik = 0
+      let perlu = 0
+      let belum = 0
+      catAssets.forEach((a) => {
+        const latest = latestByAsset.get(a.id)
+        if (!latest) {
+          belum += 1
+        } else if (latest.status_hasil === 'Laik') {
+          laik += 1
+        } else {
+          perlu += 1
+        }
+      })
+      return { total: catAssets.length, laik, perlu, belum, sudah: laik + perlu }
+    }
+
+    const overall = buildCatStats(assetsByCategory)
+    const perCategory = {
+      apar: buildCatStats(assets.filter((a) => a.kategori === 'apar')),
+      hydrant: buildCatStats(assets.filter((a) => a.kategori === 'hydrant')),
+      p3k: buildCatStats(assets.filter((a) => a.kategori === 'p3k')),
+    }
+
+    const laikTx = periodInspections.filter((r) => r.status_hasil === 'Laik').length
+    const perluTx = periodInspections.filter((r) => r.status_hasil !== 'Laik').length
+
+    return { overall, perCategory, laikTx, perluTx }
+  }, [assets, assetsByCategory, periodInspections])
+
+  // Badge filter aktif (tampil di grafik & gambar PNG)
+  const activeFilterLabel = useMemo(() => {
+    const pLabel =
+      filterPeriode === 'last12'
+        ? '12 Bulan Terakhir'
+        : filterPeriode === 'all'
+          ? 'Semua Tahun'
+          : `Tahun ${filterPeriode}`
+    const bLabel =
+      filterPeriode !== 'last12' && filterBulan !== 'all'
+        ? BULAN_OPTIONS.find((b) => b.value === filterBulan)?.short || filterBulan
+        : null
+    const aLabel = ALAT_OPTIONS.find((a) => a.value === filterAlat)?.label || 'Semua Alat'
+    const sLabel = STATUS_OPTIONS.find((s) => s.value === filterStatus)?.label || 'Semua Status'
+    return [pLabel, bLabel, aLabel, sLabel].filter(Boolean).join(' • ')
+  }, [filterPeriode, filterBulan, filterAlat, filterStatus])
+
+  // Data Grafik Tren (Bulanan, atau Mingguan bila memilih 1 bulan tertentu)
+  const trendChartConfig = useMemo(() => {
+    const isSingleMonth = filterPeriode !== 'last12' && filterBulan !== 'all'
+
+    if (isSingleMonth) {
+      const monthName =
+        BULAN_OPTIONS.find((b) => b.value === filterBulan)?.label || filterBulan
+      const buckets = [
+        { key: 'w1', label: `Minggu 1 (Tgl 1–7) ${monthName}`, shortLabel: 'M1 (1–7)', laik: 0, perlu: 0 },
+        { key: 'w2', label: `Minggu 2 (Tgl 8–14) ${monthName}`, shortLabel: 'M2 (8–14)', laik: 0, perlu: 0 },
+        { key: 'w3', label: `Minggu 3 (Tgl 15–21) ${monthName}`, shortLabel: 'M3 (15–21)', laik: 0, perlu: 0 },
+        { key: 'w4', label: `Minggu 4 (Tgl 22–28) ${monthName}`, shortLabel: 'M4 (22–28)', laik: 0, perlu: 0 },
+        { key: 'w5', label: `Minggu 5 (Tgl 29–31) ${monthName}`, shortLabel: 'M5 (29–31)', laik: 0, perlu: 0 },
+      ]
+      filteredInspections.forEach((row) => {
+        const day = Number(row.effectiveDate.slice(8, 10))
+        const idx = day <= 7 ? 0 : day <= 14 ? 1 : day <= 21 ? 2 : day <= 28 ? 3 : 4
+        if (row.status_hasil === 'Laik') buckets[idx].laik += 1
+        else buckets[idx].perlu += 1
+      })
+      return {
+        title: `Tren Inspeksi per Minggu (${monthName})`,
+        subtitle: 'Jumlah pemeriksaan masuk per minggu pada bulan terpilih',
+        data: buckets,
+      }
+    }
+
+    if (filterPeriode === 'last12') {
+      const map = new Map()
+      const buckets = last12Months.map((m) => {
+        const item = { key: m.key, label: m.label, shortLabel: m.shortLabel, laik: 0, perlu: 0 }
+        map.set(m.key, item)
+        return item
+      })
+      filteredInspections.forEach((row) => {
+        const ym = row.effectiveDate.slice(0, 7)
+        const target = map.get(ym)
+        if (!target) return
+        if (row.status_hasil === 'Laik') target.laik += 1
+        else target.perlu += 1
+      })
+      return {
+        title: 'Jumlah Inspeksi per Bulan',
+        subtitle: 'Rekap jumlah pemeriksaan selama 12 bulan terakhir',
+        data: buckets,
+      }
+    }
+
+    const months = BULAN_OPTIONS.filter((b) => b.value !== 'all')
+    const map = new Map()
+    const buckets = months.map((m) => {
+      const label =
+        filterPeriode === 'all' ? `${m.label} (Semua Tahun)` : `${m.label} ${filterPeriode}`
+      const item = { key: m.value, label, shortLabel: m.short, laik: 0, perlu: 0 }
+      map.set(m.value, item)
+      return item
+    })
+    filteredInspections.forEach((row) => {
+      const mo = row.effectiveDate.slice(5, 7)
+      const target = map.get(mo)
+      if (!target) return
+      if (row.status_hasil === 'Laik') target.laik += 1
+      else target.perlu += 1
+    })
+    return {
+      title:
+        filterPeriode === 'all'
+          ? 'Jumlah Inspeksi per Bulan (Gabungan Semua Tahun)'
+          : `Jumlah Inspeksi per Bulan (${filterPeriode})`,
+      subtitle: 'Jumlah pemeriksaan masuk berdasarkan hasil inspeksi',
+      data: buckets,
+    }
+  }, [filterPeriode, filterBulan, filteredInspections, last12Months])
+
+  // Data Grafik Perbandingan Kategori Alat
+  const categoryBarData = useMemo(() => {
+    const items = [
+      { key: 'apar', label: 'APAR', shortLabel: 'APAR', laik: 0, perlu: 0 },
+      { key: 'hydrant', label: 'Hydrant', shortLabel: 'Hydrant', laik: 0, perlu: 0 },
+      { key: 'p3k', label: 'Kotak P3K', shortLabel: 'Kotak P3K', laik: 0, perlu: 0 },
+    ]
+    const map = new Map(items.map((i) => [i.key, i]))
+    filteredInspections.forEach((row) => {
+      const target = map.get(row.assets?.kategori)
+      if (!target) return
+      if (row.status_hasil === 'Laik') target.laik += 1
+      else target.perlu += 1
+    })
+    return items
+  }, [filteredInspections])
+
+  // Data Grafik Horizontal Lokasi
+  const locationBarData = useMemo(() => {
+    const map = new Map()
+    filteredInspections.forEach((row) => {
+      const loc = (row.assets?.lokasi || 'Tanpa Lokasi').trim() || 'Tanpa Lokasi'
+      if (!map.has(loc)) {
+        map.set(loc, { label: loc, laik: 0, perlu: 0 })
+      }
+      const entry = map.get(loc)
+      if (row.status_hasil === 'Laik') entry.laik += 1
+      else entry.perlu += 1
+    })
+    return Array.from(map.values()).sort((a, b) => {
+      const diff = b.laik + b.perlu - (a.laik + a.perlu)
+      if (diff !== 0) return diff
+      return b.perlu - a.perlu
+    })
+  }, [filteredInspections])
+
+  // Peringatan Kedaluwarsa (Master Aset + Cairan P3K dari inspeksi terakhir tiap kotak)
+  const expiryAlerts = useMemo(() => {
+    const alerts = []
+
+    // 1. Dari master aset (mis. tanggal kedaluwarsa APAR)
+    assetsByCategory.forEach((a) => {
+      const rawDate = a.tgl_kedaluwarsa || a.tanggal_kedaluwarsa || a.tanggal_kadaluarsa
+      if (!rawDate) return
+      const dateStr = String(rawDate).slice(0, 10)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return
+      const daysLeft = getDaysDiff(dateStr, todayStr)
+      if (daysLeft <= 60) {
+        alerts.push({
+          id: `asset-${a.id}`,
+          kode: a.kode_alat,
+          kategori: a.kategori,
+          lokasi: a.lokasi || '-',
+          item: a.spesifikasi || a.nama_alat || 'Unit',
+          dateStr,
+          daysLeft,
+        })
+      }
+    })
+
+    // 2. Dari inspeksi P3K terakhir per kotak (Aquades, Povidon iodin, Alkohol 70%)
+    if (filterAlat === 'semua' || filterAlat === 'p3k') {
+      const latestP3kByAsset = new Map()
+      enrichedInspections.forEach((row) => {
+        if (row.assets?.kategori === 'p3k' && row.asset_id && !latestP3kByAsset.has(row.asset_id)) {
+          latestP3kByAsset.set(row.asset_id, row)
+        }
+      })
+
+      latestP3kByAsset.forEach((row) => {
+        const expMap = row.hasil_cek?.kadaluarsa || {}
+        Object.entries(expMap).forEach(([namaCairan, expDate]) => {
+          if (typeof expDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expDate)) return
+          const daysLeft = getDaysDiff(expDate, todayStr)
+          if (daysLeft <= 60) {
+            alerts.push({
+              id: `p3k-${row.asset_id}-${namaCairan}`,
+              kode: row.assets?.kode_alat || '-',
+              kategori: 'p3k',
+              lokasi: row.assets?.lokasi || '-',
+              item: namaCairan,
+              dateStr: expDate,
+              daysLeft,
+            })
+          }
+        })
+      })
+    }
+
+    return alerts.sort((a, b) => a.daysLeft - b.daysLeft)
+  }, [assetsByCategory, enrichedInspections, filterAlat, todayStr])
+
+  // Daftar riwayat dengan pencarian teks cepat
+  const tableRows = useMemo(() => {
+    const q = searchText.trim().toLowerCase()
+    if (!q) return filteredInspections
+    return filteredInspections.filter((row) => {
+      const kode = (row.assets?.kode_alat || '').toLowerCase()
+      const lokasi = (row.assets?.lokasi || '').toLowerCase()
+      const nama = (row.assets?.nama_alat || '').toLowerCase()
+      const insp = (row.inspector_name || '').toLowerCase()
+      const cat = (row.catatan || '').toLowerCase()
+      return (
+        kode.includes(q) ||
+        lokasi.includes(q) ||
+        nama.includes(q) ||
+        insp.includes(q) ||
+        cat.includes(q)
+      )
+    })
+  }, [filteredInspections, searchText])
+
+  // Helper membangun spesifikasi PNG untuk masing-masing grafik
+  function getAllVisibleChartSpecs() {
+    const specs = []
+    if (filterAlat === 'semua') {
+      ;['apar', 'hydrant', 'p3k'].forEach((kat) => {
+        const s = unitStats.perCategory[kat]
+        specs.push({
+          type: 'donut',
+          title: `Status Unit — ${KATEGORI_LABEL[kat]}`,
+          laik: s.laik,
+          perlu: s.perlu,
+          belum: s.belum,
+          statusFilter: filterStatus,
+          badgeText: activeFilterLabel,
+        })
+      })
+    } else {
+      const s = unitStats.perCategory[filterAlat]
+      specs.push({
+        type: 'donut',
+        title: `Status Unit — ${KATEGORI_LABEL[filterAlat]}`,
+        laik: s.laik,
+        perlu: s.perlu,
+        belum: s.belum,
+        statusFilter: filterStatus,
+        badgeText: activeFilterLabel,
+      })
+    }
+
+    specs.push({
+      type: 'column',
+      title: trendChartConfig.title,
+      data: trendChartConfig.data,
+      badgeText: activeFilterLabel,
+    })
+
+    if (filterAlat === 'semua') {
+      specs.push({
+        type: 'column',
+        title: 'Perbandingan Inspeksi per Kategori Alat',
+        data: categoryBarData,
+        badgeText: activeFilterLabel,
+      })
+    }
+
+    specs.push({
+      type: 'horizontal',
+      title: 'Distribusi Inspeksi berdasarkan Lokasi',
+      data: locationBarData,
+      badgeText: activeFilterLabel,
+    })
+
+    return specs
+  }
+
+  async function handleDownloadSingle(key, spec, filename) {
+    setDownloadingKey(key)
+    try {
+      await exportSingleChartPng(spec, filename)
+    } finally {
+      setDownloadingKey('')
+    }
+  }
+
+  async function handleDownloadAll() {
+    setDownloadingKey('all')
+    try {
+      await exportAllChartsPng(getAllVisibleChartSpecs(), activeFilterLabel, todayStr)
+    } finally {
+      setDownloadingKey('')
+    }
+  }
+
+  function handleJumpToPerluPerbaikan() {
+    setFilterStatus((prev) => (prev === 'Perlu Perbaikan' ? 'semua' : 'Perlu Perbaikan'))
+    const target = document.getElementById('daftar-inspeksi')
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const animKey = `${filterPeriode}-${filterBulan}-${filterAlat}-${filterStatus}`
+
+  if (loading) {
+    return (
+      <main className="mx-auto max-w-6xl space-y-5 px-3 py-6 sm:px-4 sm:py-8">
+        <div className="h-36 animate-pulse rounded-2xl border border-green-100 bg-white/80" />
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <div
+              key={n}
+              className="h-24 animate-pulse rounded-2xl border border-green-100 bg-white/80"
+            />
+          ))}
+        </div>
+        <div className="h-64 animate-pulse rounded-2xl border border-green-100 bg-white/80" />
+      </main>
+    )
+  }
+
+  const visibleExpiry = showAllExpiry ? expiryAlerts : expiryAlerts.slice(0, 6)
+  const sudahPct =
+    unitStats.overall.total > 0
+      ? Math.round((unitStats.overall.sudah / unitStats.overall.total) * 100)
+      : 0
+  const laikPct =
+    unitStats.overall.sudah > 0
+      ? Math.round((unitStats.overall.laik / unitStats.overall.sudah) * 100)
+      : 0
+  const perluPct =
+    unitStats.overall.sudah > 0
+      ? Math.round((unitStats.overall.perlu / unitStats.overall.sudah) * 100)
+      : 0
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 px-4 py-8">
-      <h1 className="text-2xl font-bold text-slate-900">Dashboard K3</h1>
+    <main className="mx-auto max-w-6xl space-y-5 px-3 py-5 sm:space-y-6 sm:px-4 sm:py-7">
+      {/* Header & 4 Box Filter */}
+      <section className="card-enter rounded-2xl border border-green-100 bg-white p-4 shadow-sm sm:p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 h-10 w-1.5 shrink-0 rounded-full bg-gradient-to-b from-green-700 to-green-500" />
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-2xl">
+                Dashboard Monitoring Inspeksi K3
+              </h1>
+              <p className="text-xs text-slate-500 sm:text-sm">
+                Rekapitulasi kondisi APAR, Hydrant, dan Kotak P3K
+                {lastUpdated && (
+                  <span className="ml-2 inline-flex items-center gap-1 text-green-700">
+                    • Diperbarui {lastUpdated}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs text-slate-500">Total Alat</p>
-          <p className="mt-1 text-2xl font-bold text-slate-900">{assets.length}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs text-slate-500">Status Laik</p>
-          <p className="mt-1 text-2xl font-bold text-emerald-600">{totalLaik}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs text-slate-500">Perlu Tindak Lanjut</p>
-          <p className="mt-1 text-2xl font-bold text-amber-600">{perluTindakan}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs text-slate-500">Inspeksi Terbaru</p>
-          <p className="mt-1 text-2xl font-bold text-slate-900">{inspections.length}</p>
-        </div>
-      </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              title="Refresh data dari Supabase tanpa memuat ulang halaman"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-green-300 hover:bg-green-50 hover:text-green-800 active:scale-95 disabled:opacity-60 sm:text-sm"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-green-700' : ''}`} />
+              <span>{refreshing ? 'Memuat...' : 'Refresh'}</span>
+            </button>
 
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="border-b border-slate-200 px-5 py-3">
-          <h2 className="font-semibold text-slate-900">Riwayat Inspeksi Terbaru</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-4 py-3">Tanggal</th>
-                <th className="px-4 py-3">Kode Alat</th>
-                <th className="px-4 py-3">Kategori</th>
-                <th className="px-4 py-3">Lokasi</th>
-                <th className="px-4 py-3">Inspektor</th>
-                <th className="px-4 py-3">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {inspections.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                    Belum ada data inspeksi.
-                  </td>
-                </tr>
+            <button
+              type="button"
+              onClick={handleDownloadAll}
+              disabled={downloadingKey === 'all'}
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-green-700 to-green-800 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-green-900/15 transition hover:from-green-800 hover:to-green-900 active:scale-95 disabled:opacity-60 sm:flex-none sm:text-sm"
+            >
+              {downloadingKey === 'all' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                inspections.map((row) => (
-                  <tr key={row.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {new Date(row.tanggal_inspeksi).toLocaleDateString('id-ID')}
-                    </td>
-                    <td className="px-4 py-3 font-medium">
-                      <Link
-                        to={`/alat/${row.assets?.kode_alat}`}
-                        className="text-emerald-700 hover:underline"
-                      >
-                        {row.assets?.kode_alat}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3">{KATEGORI_LABEL[row.assets?.kategori] || '-'}</td>
-                    <td className="px-4 py-3">{row.assets?.lokasi || '-'}</td>
-                    <td className="px-4 py-3">{row.inspector_name}</td>
-                    <td className="px-4 py-3">
+                <Download className="h-4 w-4" />
+              )}
+              <span>{downloadingKey === 'all' ? 'Menyiapkan...' : 'Unduh Grafik'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Bar */}
+        <div className="mt-4 border-t border-slate-100 pt-4">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+              <Filter className="h-3.5 w-3.5 text-green-700" />
+              Filter Data
+            </span>
+            {isFilterModified && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-green-700 hover:text-green-900"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Filter
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            {/* 1. Periode / Tahun */}
+            <div>
+              <label htmlFor="filter-periode" className="mb-1 block text-[11px] font-medium text-slate-500">
+                Periode / Tahun
+              </label>
+              <select
+                id="filter-periode"
+                value={filterPeriode}
+                onChange={(e) => handlePeriodeChange(e.target.value)}
+                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none sm:text-sm"
+              >
+                <option value="last12">12 Bulan Terakhir</option>
+                <option value="all">Semua Tahun</option>
+                {yearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    Tahun {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 2. Bulan */}
+            <div>
+              <label htmlFor="filter-bulan" className="mb-1 block text-[11px] font-medium text-slate-500">
+                Bulan
+              </label>
+              <select
+                id="filter-bulan"
+                value={filterBulan}
+                disabled={filterPeriode === 'last12'}
+                onChange={(e) => {
+                  setFilterBulan(e.target.value)
+                  setVisibleRows(15)
+                }}
+                title={
+                  filterPeriode === 'last12'
+                    ? 'Pilih Tahun tertentu atau Semua Tahun untuk mengaktifkan filter bulan'
+                    : 'Pilih bulan'
+                }
+                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 sm:text-sm"
+              >
+                {BULAN_OPTIONS.map((b) => (
+                  <option key={b.value} value={b.value}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 3. Alat */}
+            <div>
+              <label htmlFor="filter-alat" className="mb-1 block text-[11px] font-medium text-slate-500">
+                Jenis Alat
+              </label>
+              <select
+                id="filter-alat"
+                value={filterAlat}
+                onChange={(e) => {
+                  setFilterAlat(e.target.value)
+                  setVisibleRows(15)
+                }}
+                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none sm:text-sm"
+              >
+                {ALAT_OPTIONS.map((a) => (
+                  <option key={a.value} value={a.value}>
+                    {a.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 4. Status */}
+            <div>
+              <label htmlFor="filter-status" className="mb-1 block text-[11px] font-medium text-slate-500">
+                Status Hasil
+              </label>
+              <select
+                id="filter-status"
+                value={filterStatus}
+                onChange={(e) => {
+                  setFilterStatus(e.target.value)
+                  setVisibleRows(15)
+                }}
+                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 transition focus:border-green-600 focus:bg-white focus:outline-none sm:text-sm"
+              >
+                {STATUS_OPTIONS.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {filterPeriode === 'last12' && (
+            <p className="mt-2 text-[11px] text-slate-400">
+              Pilih <strong>Semua Tahun</strong> atau tahun spesifik (mis.{' '}
+              <strong>Tahun {currentYear}</strong>) untuk mengaktifkan filter bulan tertentu.
+            </p>
+          )}
+        </div>
+      </section>
+
+      {fetchError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {fetchError}
+          </span>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      )}
+
+      {/* 5 Kartu KPI */}
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {/* KPI 1: Total Aset (Solid Hijau Clariant) */}
+        <div className="card-enter col-span-2 flex flex-col justify-between rounded-2xl bg-gradient-to-br from-green-800 to-green-700 p-4 text-white shadow-sm transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-md sm:col-span-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-green-100">
+              Total Aset
+            </p>
+            <Layers className="h-4 w-4 text-green-200" />
+          </div>
+          <p className="mt-2 text-3xl font-bold tabular-nums">{unitStats.overall.total}</p>
+          <p className="mt-1 text-[11px] text-green-100">
+            {filterAlat === 'semua' ? 'APAR, Hydrant & P3K' : KATEGORI_LABEL[filterAlat]}
+          </p>
+        </div>
+
+        {/* KPI 2: Sudah Diinspeksi */}
+        <div
+          className="card-enter flex flex-col justify-between rounded-2xl border border-teal-200 bg-teal-50/80 p-4 transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm"
+          style={{ animationDelay: '40ms' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+              Sudah Dicek
+            </p>
+            <ClipboardCheck className="h-4 w-4 text-teal-700" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-teal-900 sm:text-3xl">
+            {unitStats.overall.sudah}
+            <span className="ml-1.5 text-xs font-semibold text-teal-700">({sudahPct}%)</span>
+          </p>
+          <p className="mt-1 text-[11px] text-teal-700">
+            {periodInspections.length} riwayat inspeksi
+          </p>
+        </div>
+
+        {/* KPI 3: Laik */}
+        <button
+          type="button"
+          onClick={() => setFilterStatus((prev) => (prev === 'Laik' ? 'semua' : 'Laik'))}
+          className={`card-enter flex flex-col justify-between rounded-2xl border border-green-200 bg-green-50 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
+            filterStatus === 'Laik'
+              ? 'ring-2 ring-green-600'
+              : filterStatus === 'Perlu Perbaikan'
+                ? 'opacity-55 hover:opacity-100'
+                : ''
+          }`}
+          style={{ animationDelay: '80ms' }}
+        >
+          <div className="flex w-full items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-green-800">Laik</p>
+            <CheckCircle2 className="h-4 w-4 text-green-700" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-green-800 sm:text-3xl">
+            {unitStats.overall.laik}
+            <span className="ml-1.5 text-xs font-semibold text-green-700">({laikPct}%)</span>
+          </p>
+          <p className="mt-1 text-[11px] text-green-700">{unitStats.laikTx} cek laik</p>
+        </button>
+
+        {/* KPI 4: Perlu Perbaikan */}
+        <button
+          type="button"
+          onClick={handleJumpToPerluPerbaikan}
+          className={`card-enter flex flex-col justify-between rounded-2xl border border-red-200 bg-red-50/90 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
+            filterStatus === 'Perlu Perbaikan'
+              ? 'ring-2 ring-red-500'
+              : filterStatus === 'Laik'
+                ? 'opacity-55 hover:opacity-100'
+                : ''
+          }`}
+          style={{ animationDelay: '120ms' }}
+        >
+          <div className="flex w-full items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-red-700">
+              Perlu Perbaikan
+            </p>
+            <AlertTriangle className="h-4 w-4 text-red-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-red-700 sm:text-3xl">
+            {unitStats.overall.perlu}
+            <span className="ml-1.5 text-xs font-semibold text-red-600">({perluPct}%)</span>
+          </p>
+          <p className="mt-1 text-[11px] text-red-600">{unitStats.perluTx} cek temuan</p>
+        </button>
+
+        {/* KPI 5: Belum Diinspeksi */}
+        <div
+          className="card-enter flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/90 p-4 transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm"
+          style={{ animationDelay: '160ms' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+              Belum Dicek
+            </p>
+            <Clock className="h-4 w-4 text-amber-700" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-amber-900 sm:text-3xl">
+            {unitStats.overall.belum}
+          </p>
+          <p className="mt-1 text-[11px] text-amber-700">Unit belum dicek</p>
+        </div>
+      </section>
+
+      {/* Mini Donut Charts per Alat (atau 1 Focused Card saat pilih 1 alat) */}
+      <section
+        className={
+          filterAlat === 'semua'
+            ? 'grid grid-cols-1 gap-4 md:grid-cols-3'
+            : 'grid grid-cols-1'
+        }
+      >
+        {(filterAlat === 'semua' ? ['apar', 'hydrant', 'p3k'] : [filterAlat]).map((kat) => {
+          const stats = unitStats.perCategory[kat]
+          const donutKey = `donut-${kat}`
+          return (
+            <DonutChartCard
+              key={kat}
+              title={`Status ${KATEGORI_LABEL[kat]}`}
+              subtitle={`${stats.total} unit terdaftar`}
+              laik={stats.laik}
+              perlu={stats.perlu}
+              belum={stats.belum}
+              statusFilter={filterStatus}
+              badgeText={activeFilterLabel}
+              expanded={filterAlat !== 'semua'}
+              animationKey={`${kat}-${animKey}`}
+              downloading={downloadingKey === donutKey}
+              onDownload={() =>
+                handleDownloadSingle(
+                  donutKey,
+                  {
+                    type: 'donut',
+                    title: `Status Unit — ${KATEGORI_LABEL[kat]}`,
+                    laik: stats.laik,
+                    perlu: stats.perlu,
+                    belum: stats.belum,
+                    statusFilter: filterStatus,
+                    badgeText: activeFilterLabel,
+                  },
+                  `status-${kat}-${todayStr}.png`
+                )
+              }
+            />
+          )
+        })}
+      </section>
+
+      {/* Grafik Utama Tren Inspeksi per Bulan / Minggu */}
+      <section>
+        <StackedColumnChart
+          title={trendChartConfig.title}
+          subtitle={trendChartConfig.subtitle}
+          badgeText={activeFilterLabel}
+          data={trendChartConfig.data}
+          animationKey={`trend-${animKey}`}
+          downloading={downloadingKey === 'trend'}
+          onDownload={() =>
+            handleDownloadSingle(
+              'trend',
+              {
+                type: 'column',
+                title: trendChartConfig.title,
+                data: trendChartConfig.data,
+                badgeText: activeFilterLabel,
+              },
+              `tren-inspeksi-${todayStr}.png`
+            )
+          }
+        />
+      </section>
+
+      {/* Baris 2 Grafik: Perbandingan Kategori & Lokasi */}
+      <section
+        className={`grid grid-cols-1 gap-4 ${filterAlat === 'semua' ? 'lg:grid-cols-2' : ''}`}
+      >
+        {filterAlat === 'semua' && (
+          <StackedColumnChart
+            title="Perbandingan Inspeksi per Alat"
+            subtitle="Total inspeksi masuk menurut kategori alat"
+            badgeText={activeFilterLabel}
+            data={categoryBarData}
+            animationKey={`cat-${animKey}`}
+            minScrollWidth={300}
+            downloading={downloadingKey === 'category'}
+            onDownload={() =>
+              handleDownloadSingle(
+                'category',
+                {
+                  type: 'column',
+                  title: 'Perbandingan Inspeksi per Kategori Alat',
+                  data: categoryBarData,
+                  badgeText: activeFilterLabel,
+                },
+                `perbandingan-alat-${todayStr}.png`
+              )
+            }
+          />
+        )}
+
+        <HorizontalStackedBarChart
+          title="Distribusi Berdasarkan Lokasi"
+          subtitle="Area dengan jumlah pemeriksaan & temuan terbanyak"
+          badgeText={activeFilterLabel}
+          data={locationBarData}
+          animationKey={`loc-${animKey}`}
+          downloading={downloadingKey === 'location'}
+          onDownload={() =>
+            handleDownloadSingle(
+              'location',
+              {
+                type: 'horizontal',
+                title: 'Distribusi Inspeksi berdasarkan Lokasi',
+                data: locationBarData,
+                badgeText: activeFilterLabel,
+              },
+              `distribusi-lokasi-${todayStr}.png`
+            )
+          }
+        />
+      </section>
+
+      {/* Panel Peringatan Kedaluwarsa */}
+      <section className="card-enter rounded-2xl border border-green-100 bg-white p-4 shadow-sm sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`h-5 w-1 rounded-full ${
+                expiryAlerts.length > 0 ? 'bg-amber-500' : 'bg-green-700'
+              }`}
+            />
+            <h2 className="text-sm font-bold text-slate-900 sm:text-base">
+              Peringatan Kedaluwarsa (≤ 60 Hari)
+            </h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                expiryAlerts.length > 0
+                  ? 'bg-amber-100 text-amber-800'
+                  : 'bg-green-100 text-green-800'
+              }`}
+            >
+              {expiryAlerts.length}
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Dari master APAR & cairan Kotak P3K terbaru
+          </span>
+        </div>
+
+        {expiryAlerts.length === 0 ? (
+          <div className="flex items-center gap-2 rounded-xl border border-green-100 bg-green-50/70 px-3.5 py-2.5 text-xs font-medium text-green-800 sm:text-sm">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-green-700" />
+            <span>Tidak ada alat atau cairan P3K yang kedaluwarsa dalam 60 hari ke depan.</span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {visibleExpiry.map((al) => {
+                const isExpired = al.daysLeft < 0
+                return (
+                  <Link
+                    key={al.id}
+                    to={`/alat/${al.kode}`}
+                    className={`flex flex-col justify-between rounded-xl border p-3 transition hover:shadow-xs ${
+                      isExpired
+                        ? 'border-red-200 bg-red-50/70 hover:border-red-300'
+                        : 'border-amber-200 bg-amber-50/70 hover:border-amber-300'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900">
+                          {al.kode} • {al.item}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-600">{al.lokasi}</p>
+                      </div>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          row.status_hasil === 'Laik'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-amber-100 text-amber-800'
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isExpired
+                            ? 'bg-red-600 text-white'
+                            : 'bg-amber-200 text-amber-900'
+                        }`}
+                      >
+                        {isExpired ? 'Lewat Batas' : `${al.daysLeft} hari`}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[11px] font-medium text-slate-700">
+                      Tgl kedaluwarsa: {formatTanggalID(al.dateStr)}
+                    </p>
+                  </Link>
+                )
+              })}
+            </div>
+
+            {expiryAlerts.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllExpiry((prev) => !prev)}
+                className="text-xs font-semibold text-green-700 hover:underline"
+              >
+                {showAllExpiry
+                  ? 'Ringkas peringatan'
+                  : `Lihat semua ${expiryAlerts.length} peringatan`}
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Daftar Riwayat Inspeksi */}
+      <section
+        id="daftar-inspeksi"
+        className="card-enter scroll-mt-20 overflow-hidden rounded-2xl border border-green-100 bg-white shadow-sm"
+      >
+        <div className="flex flex-col gap-3 bg-gradient-to-r from-green-800 to-green-700 px-4 py-3.5 text-white sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold sm:text-base">
+              Daftar Riwayat Inspeksi ({tableRows.length})
+            </h2>
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-green-200" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => {
+                setSearchText(e.target.value)
+                setVisibleRows(15)
+              }}
+              placeholder="Cari kode, lokasi, inspektor..."
+              className="min-h-9 w-full rounded-xl border border-white/20 bg-white/15 py-1.5 pl-9 pr-3 text-xs text-white placeholder:text-green-100/80 focus:border-white/50 focus:bg-white/20 focus:outline-none sm:text-sm"
+            />
+          </div>
+        </div>
+
+        {tableRows.length === 0 ? (
+          <div className="px-4 py-12 text-center text-sm text-slate-500">
+            Tidak ada data inspeksi yang cocok dengan filter saat ini.
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-green-100 bg-green-50/70 text-[11px] font-bold uppercase tracking-wider text-green-900">
+                  <tr>
+                    <th className="px-4 py-3">Tanggal</th>
+                    <th className="px-4 py-3">Alat &amp; Lokasi</th>
+                    <th className="px-4 py-3">Inspektor</th>
+                    <th className="px-4 py-3">Status &amp; Ringkasan</th>
+                    <th className="px-4 py-3 text-right">Bukti &amp; TTD</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {tableRows.slice(0, visibleRows).map((row) => {
+                    const kode = row.assets?.kode_alat || '-'
+                    const kat = row.assets?.kategori
+                    const ttdUrl = row.hasil_cek?.tanda_tangan_url || null
+                    const temuan = ringkasTemuan(row, todayStr)
+                    const isLaik = row.status_hasil === 'Laik'
+
+                    return (
+                      <tr key={row.id} className="align-top transition hover:bg-green-50/35">
+                        <td className="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-700">
+                          {row.effectiveDate ? formatTanggalID(row.effectiveDate) : '-'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <Link
+                            to={`/alat/${kode}`}
+                            className="inline-flex items-center gap-1 font-bold text-green-800 hover:underline"
+                          >
+                            {kode}
+                            <ExternalLink className="h-3 w-3 opacity-60" />
+                          </Link>
+                          <p className="text-xs font-medium text-slate-700">
+                            {KATEGORI_LABEL[kat] || '-'}
+                            {row.hasil_cek?.tipe_kotak ? ` • Tipe ${row.hasil_cek.tipe_kotak}` : ''}
+                          </p>
+                          <p className="text-xs text-slate-500">{row.assets?.lokasi || '-'}</p>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-700">
+                          {row.inspector_name || '-'}
+                        </td>
+                        <td className="max-w-xs px-4 py-3">
+                          <span
+                            className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              isLaik
+                                ? 'bg-green-100 text-green-800'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {row.status_hasil}
+                          </span>
+                          {temuan.length > 0 && (
+                            <p className="mt-1.5 line-clamp-2 text-xs text-red-700">
+                              Temuan: {temuan.join(', ')}
+                            </p>
+                          )}
+                          {row.catatan && (
+                            <p className="mt-1 line-clamp-2 text-xs text-slate-500">
+                              {row.catatan}
+                            </p>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {row.foto_url && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxMedia({
+                                    url: row.foto_url,
+                                    title: `Foto Bukti — ${kode}`,
+                                    subtitle: `${row.inspector_name || '-'} • ${
+                                      row.effectiveDate ? formatTanggalID(row.effectiveDate) : '-'
+                                    }`,
+                                    filename: `foto-${kode}-${row.effectiveDate || 'cek'}.jpg`,
+                                    isSignature: false,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-green-200 bg-green-50 px-2.5 py-1.5 text-xs font-semibold text-green-800 transition hover:bg-green-100"
+                              >
+                                <ImageIcon className="h-3.5 w-3.5" />
+                                Foto
+                              </button>
+                            )}
+                            {ttdUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxMedia({
+                                    url: ttdUrl,
+                                    title: `Tanda Tangan — ${row.inspector_name || kode}`,
+                                    subtitle: `${kode} • ${
+                                      row.effectiveDate ? formatTanggalID(row.effectiveDate) : '-'
+                                    }`,
+                                    filename: `ttd-${kode}-${row.effectiveDate || 'cek'}.png`,
+                                    isSignature: true,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                              >
+                                <PenTool className="h-3.5 w-3.5" />
+                                TTD
+                              </button>
+                            )}
+                            {!row.foto_url && !ttdUrl && (
+                              <span className="text-xs text-slate-400">-</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Card List */}
+            <div className="divide-y divide-slate-100 md:hidden">
+              {tableRows.slice(0, visibleRows).map((row) => {
+                const kode = row.assets?.kode_alat || '-'
+                const kat = row.assets?.kategori
+                const ttdUrl = row.hasil_cek?.tanda_tangan_url || null
+                const temuan = ringkasTemuan(row, todayStr)
+                const isLaik = row.status_hasil === 'Laik'
+
+                return (
+                  <div key={row.id} className="space-y-2.5 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-medium text-slate-400">
+                          {row.effectiveDate ? formatTanggalID(row.effectiveDate) : '-'}
+                        </p>
+                        <Link
+                          to={`/alat/${kode}`}
+                          className="inline-flex items-center gap-1 text-sm font-bold text-green-800 hover:underline"
+                        >
+                          {kode}
+                          <ExternalLink className="h-3 w-3 opacity-60" />
+                        </Link>
+                        <p className="text-xs text-slate-600">
+                          {KATEGORI_LABEL[kat] || '-'}
+                          {row.hasil_cek?.tipe_kotak ? ` Tipe ${row.hasil_cek.tipe_kotak}` : ''} •{' '}
+                          {row.assets?.lokasi || '-'}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          isLaik ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'
                         }`}
                       >
                         {row.status_hasil}
                       </span>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                    </div>
+
+                    <p className="text-xs text-slate-600">
+                      Inspektor: <strong className="text-slate-800">{row.inspector_name || '-'}</strong>
+                    </p>
+
+                    {temuan.length > 0 && (
+                      <div className="rounded-lg border border-red-100 bg-red-50/80 px-3 py-2 text-xs text-red-700">
+                        <span className="font-semibold">Temuan:</span> {temuan.join(', ')}
+                      </div>
+                    )}
+
+                    {row.catatan && (
+                      <p className="line-clamp-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                        {row.catatan}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      {row.foto_url && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxMedia({
+                              url: row.foto_url,
+                              title: `Foto Bukti — ${kode}`,
+                              subtitle: `${row.inspector_name || '-'} • ${
+                                row.effectiveDate ? formatTanggalID(row.effectiveDate) : '-'
+                              }`,
+                              filename: `foto-${kode}-${row.effectiveDate || 'cek'}.jpg`,
+                              isSignature: false,
+                            })
+                          }
+                          className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-green-200 bg-green-50 px-3 text-xs font-semibold text-green-800 active:scale-95"
+                        >
+                          <ImageIcon className="h-4 w-4" />
+                          Lihat Foto
+                        </button>
+                      )}
+                      {ttdUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxMedia({
+                              url: ttdUrl,
+                              title: `Tanda Tangan — ${row.inspector_name || kode}`,
+                              subtitle: `${kode} • ${
+                                row.effectiveDate ? formatTanggalID(row.effectiveDate) : '-'
+                              }`,
+                              filename: `ttd-${kode}-${row.effectiveDate || 'cek'}.png`,
+                              isSignature: true,
+                            })
+                          }
+                          className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 active:scale-95"
+                        >
+                          <PenTool className="h-4 w-4" />
+                          Lihat TTD
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            {tableRows.length > visibleRows && (
+              <div className="border-t border-slate-100 bg-slate-50/50 p-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleRows((prev) => prev + 15)}
+                  className="inline-flex min-h-10 items-center justify-center rounded-xl border border-green-200 bg-white px-4 py-2 text-xs font-semibold text-green-800 transition hover:bg-green-50"
+                >
+                  Tampilkan lebih banyak (sisa {tableRows.length - visibleRows})
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </section>
+
+      <MediaLightbox media={lightboxMedia} onClose={() => setLightboxMedia(null)} />
     </main>
   )
 }
