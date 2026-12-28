@@ -354,7 +354,7 @@ export default function AdminPanel() {
         onSubmit={handleTambah}
         className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:hidden"
       >
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="mb-4 border-b border-slate-100 pb-4">
           <div className="w-full sm:w-64">
             <label className={labelClass}>Jenis Alat</label>
             <CustomSelect
@@ -363,10 +363,6 @@ export default function AdminPanel() {
               onChange={handleKategoriChange}
               ariaLabel="Pilih jenis alat"
             />
-          </div>
-          <div className="rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600 ring-1 ring-inset ring-slate-200/70">
-            Nama alat otomatis:{' '}
-            <span className="font-semibold text-slate-900">{generatedNamaAlat}</span>
           </div>
         </div>
 
