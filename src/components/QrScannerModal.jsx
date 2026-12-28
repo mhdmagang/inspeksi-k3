@@ -39,6 +39,7 @@ function formatCameraErrorMessage(err) {
 export default function QrScannerModal({
   isOpen,
   assets = [],
+  labelMap,
   onClose,
   onViewHistory,
 }) {
@@ -67,7 +68,12 @@ export default function QrScannerModal({
     if (!q) return list.slice(0, 8)
     return list
       .filter((a) => {
-        const kat = (KATEGORI_LABEL[a.kategori] || a.kategori || '').toLowerCase()
+        const kat = (
+          labelMap?.[a.kategori] ||
+          KATEGORI_LABEL[a.kategori] ||
+          a.kategori ||
+          ''
+        ).toLowerCase()
         return (
           String(a.kode_alat || '').toLowerCase().includes(q) ||
           String(a.nama_alat || '').toLowerCase().includes(q) ||
@@ -76,7 +82,7 @@ export default function QrScannerModal({
         )
       })
       .slice(0, 12)
-  }, [assets, manualQuery])
+  }, [assets, manualQuery, labelMap])
 
   if (!isOpen) return null
 
@@ -300,8 +306,10 @@ export default function QrScannerModal({
                             {asset.kode_alat}
                           </p>
                           <p className="truncate text-[11px] text-slate-500">
-                            {KATEGORI_LABEL[asset.kategori] || asset.kategori} •{' '}
-                            {asset.lokasi || '-'}
+                            {labelMap?.[asset.kategori] ||
+                              KATEGORI_LABEL[asset.kategori] ||
+                              asset.kategori}{' '}
+                            • {asset.lokasi || '-'}
                           </p>
                         </div>
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200">

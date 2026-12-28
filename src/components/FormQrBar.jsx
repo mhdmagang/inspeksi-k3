@@ -3,7 +3,7 @@ import { History } from 'lucide-react'
 import QrScannerModal from './QrScannerModal'
 import QrHistoryModal from './QrHistoryModal'
 
-export default function FormQrBar({ assets = [] }) {
+export default function FormQrBar({ assets = [], labelMap, configMap }) {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [historyAsset, setHistoryAsset] = useState(null)
 
@@ -31,6 +31,7 @@ export default function FormQrBar({ assets = [] }) {
       <QrScannerModal
         isOpen={scannerOpen}
         assets={assets}
+        labelMap={labelMap}
         onClose={() => setScannerOpen(false)}
         onViewHistory={(asset) => setHistoryAsset(asset)}
       />
@@ -38,6 +39,8 @@ export default function FormQrBar({ assets = [] }) {
       <QrHistoryModal
         isOpen={Boolean(historyAsset)}
         asset={historyAsset}
+        labelMap={labelMap}
+        configMap={configMap}
         onClose={() => setHistoryAsset(null)}
       />
     </>

@@ -1,20 +1,8 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { Scanner } from '@yudiel/react-qr-scanner'
 import imageCompression from 'browser-image-compression'
 import {
-  Flame,
-  Droplets,
-  HeartPulse,
-  DoorOpen,
-  Target,
-  Gauge,
-  Layers,
-  Beaker,
-  Ambulance,
-  ShowerHead,
-  Lightbulb,
-  Eye,
   ArrowLeft,
   Camera,
   CalendarDays,
@@ -27,52 +15,15 @@ import SignaturePad from '../components/SignaturePad'
 import CameraPhotoInput from '../components/CameraPhotoInput'
 import FormQrBar from '../components/FormQrBar'
 import QrHistoryModal from '../components/QrHistoryModal'
+import CategoryIcon from '../components/CategoryIcon'
 import { extractAssetCodeFromQr, findAssetByCode } from '../lib/qrParse'
+import { buildCategoryLookup, fetchEquipmentCategories } from '../lib/categoryStore'
 import {
-  KATEGORI_LABEL,
   P3K_STANDAR,
   deteksiTipeP3K,
   formatTanggalID,
-  getEquipmentConfig,
   isNegativeAnswer,
 } from '../lib/helpers'
-
-const KATEGORI_CARDS = [
-  { id: 'apar', title: 'APAR', desc: 'Alat Pemadam Api Ringan', icon: Flame, color: 'text-red-600 bg-red-50' },
-  { id: 'hydrant', title: 'Hydrant', desc: 'Box & Jaringan Hydrant', icon: Droplets, color: 'text-blue-600 bg-blue-50' },
-  { id: 'p3k', title: 'Kotak P3K', desc: 'Pertolongan Pertama', icon: HeartPulse, color: 'text-green-700 bg-green-50' },
-  { id: 'emergency_exit', title: 'Emergency Exit Doors', desc: 'Pintu Jalur Evakuasi', icon: DoorOpen, color: 'text-emerald-700 bg-emerald-50' },
-  { id: 'fire_monitor', title: 'Fire Monitor', desc: 'Hose & Monitor Pemadam', icon: Target, color: 'text-orange-600 bg-orange-50' },
-  { id: 'pump_hydrant', title: 'Pump Hydrant', desc: 'Jockey, Electric & Engine Pump', icon: Gauge, color: 'text-sky-700 bg-sky-50' },
-  {
-    id: 'secondary_containment',
-    title: 'Secondary Containment',
-    desc: 'Penampung Sekunder Limbah',
-    icon: Layers,
-    color: 'text-amber-700 bg-amber-50',
-    badge: '1×/Semester',
-  },
-  { id: 'spill_kit', title: 'Spill Kit', desc: 'Perlengkapan Tumpahan', icon: Beaker, color: 'text-teal-700 bg-teal-50' },
-  { id: 'evacuation_stretcher', title: 'Evacuation Stretcher', desc: 'Tandu Evakuasi Portabel', icon: Ambulance, color: 'text-rose-600 bg-rose-50' },
-  { id: 'emergency_shower', title: 'Emergency Shower', desc: 'Pancuran Darurat', icon: ShowerHead, color: 'text-cyan-700 bg-cyan-50' },
-  { id: 'emergency_lighting', title: 'Emergency Lighting', desc: 'Lampu Darurat', icon: Lightbulb, color: 'text-yellow-600 bg-yellow-50' },
-  { id: 'emergency_eyewash', title: 'Emergency Eyewash', desc: 'Pencuci Mata Darurat', icon: Eye, color: 'text-indigo-600 bg-indigo-50' },
-]
-
-const FORM_TITLE = {
-  apar: 'Form Pengecekan Alat Pemadam Api Ringan',
-  hydrant: 'Form Inspeksi Hydrant',
-  p3k: 'Checklist Kotak P3K',
-  emergency_exit: 'Checklist Emergency Exit Doors',
-  fire_monitor: 'Checklist Inspeksi Fire Monitor',
-  pump_hydrant: 'Checklist Inspeksi Pump Hydrant',
-  secondary_containment: 'Checklist Secondary Containment',
-  spill_kit: 'Checklist Inspeksi Spill Kit',
-  evacuation_stretcher: 'Portable Evacuation Stretcher Checklist & Maintenance',
-  emergency_shower: 'Checklist Emergency Shower',
-  emergency_lighting: 'Checklist Emergency Lighting',
-  emergency_eyewash: 'Checklist Emergency Eyewash',
-}
 
 const P3K_TIPE_OPTIONS = [
   { value: 'a', label: 'Tipe A' },
@@ -103,6 +54,7 @@ export default function FormInspeksi({ session }) {
   const [kategori, setKategori] = useState('')
   const [manualKode, setManualKode] = useState('')
   const [assets, setAssets] = useState([])
+  const [categories, setCategories] = useState([])
   const [asset, setAsset] = useState(null)
   const [historyAsset, setHistoryAsset] = useState(null)
   const [errorMsg, setErrorMsg] = useState('')
@@ -126,28 +78,37 @@ export default function FormInspeksi({ session }) {
   const [p3kJumlah, setP3kJumlah] = useState({})
   const [p3kExpiry, setP3kExpiry] = useState({})
 
+  const categoryLookup = useMemo(() => buildCategoryLookup(categories), [categories])
+
   const loadAssets = useCallback(async () => {
-    const { data, error } = await supabase
-      .from('assets')
-      .select('*')
-      .order('kode_alat', { ascending: true })
-    if (!error && Array.isArray(data)) {
-      setAssets(data)
+    const [assetsRes, catRes] = await Promise.all([
+      supabase.from('assets').select('*').order('kode_alat', { ascending: true }),
+      fetchEquipmentCategories(),
+    ])
+    if (!assetsRes.error && Array.isArray(assetsRes.data)) {
+      setAssets(assetsRes.data)
+    }
+    if (!catRes.error) {
+      setCategories(catRes.rows || [])
     }
   }, [])
 
   useEffect(() => {
     let active = true
-    async function initAssets() {
-      const { data, error } = await supabase
-        .from('assets')
-        .select('*')
-        .order('kode_alat', { ascending: true })
-      if (active && !error && Array.isArray(data)) {
-        setAssets(data)
+    async function init() {
+      const [assetsRes, catRes] = await Promise.all([
+        supabase.from('assets').select('*').order('kode_alat', { ascending: true }),
+        fetchEquipmentCategories(),
+      ])
+      if (!active) return
+      if (!assetsRes.error && Array.isArray(assetsRes.data)) {
+        setAssets(assetsRes.data)
+      }
+      if (!catRes.error) {
+        setCategories(catRes.rows || [])
       }
     }
-    initAssets()
+    init()
     return () => {
       active = false
     }
@@ -175,7 +136,7 @@ export default function FormInspeksi({ session }) {
     setAsset(data)
     setFormOrigin(origin)
 
-    const eqConfig = getEquipmentConfig(data.kategori)
+    const eqConfig = categoryLookup.configMap[data.kategori] || null
     if (eqConfig) {
       const awalCek = {}
       eqConfig.items.forEach((label) => {
@@ -194,10 +155,6 @@ export default function FormInspeksi({ session }) {
 
     scanLock.current = false
     setStep('form')
-  }
-
-  function handleQuickSelectAsset(selected) {
-    openFormForAsset(selected, 'pilih')
   }
 
   function pilihKategori(kat) {
@@ -234,7 +191,7 @@ export default function FormInspeksi({ session }) {
       }
       if (data.kategori !== kategori) {
         setErrorMsg(
-          `QR ini milik ${KATEGORI_LABEL[data.kategori] || data.kategori} (${data.kode_alat}), bukan ${KATEGORI_LABEL[kategori] || kategori}.`
+          `QR ini milik ${categoryLookup.labelMap[data.kategori] || data.kategori} (${data.kode_alat}), bukan ${categoryLookup.labelMap[kategori] || kategori}.`
         )
         scanLock.current = false
         return
@@ -304,7 +261,7 @@ export default function FormInspeksi({ session }) {
     e.preventDefault()
     if (!asset) return
 
-    const eqConfig = getEquipmentConfig(asset.kategori)
+    const eqConfig = categoryLookup.configMap[asset.kategori] || null
 
     const nextErrors = {
       inspectorName: '',
@@ -496,8 +453,8 @@ export default function FormInspeksi({ session }) {
   const masterKadaluarsa =
     asset?.tanggal_kadaluarsa || asset?.tanggal_kedaluwarsa || asset?.tgl_kadaluarsa || null
 
-  const selectedConfig = kategori ? getEquipmentConfig(kategori) : null
-  const currentConfig = asset ? getEquipmentConfig(asset.kategori) : null
+  const selectedConfig = kategori ? categoryLookup.configMap[kategori] || null : null
+  const currentConfig = asset ? categoryLookup.configMap[asset.kategori] || null : null
 
   const p3kFilledCount =
     asset?.kategori === 'p3k'
@@ -521,8 +478,8 @@ export default function FormInspeksi({ session }) {
 
           <FormQrBar
             assets={assets}
-            currentAsset={null}
-            onSelectAsset={handleQuickSelectAsset}
+            labelMap={categoryLookup.labelMap}
+            configMap={categoryLookup.configMap}
           />
 
           <div>
@@ -530,28 +487,29 @@ export default function FormInspeksi({ session }) {
               Mulai Inspeksi Berdasarkan Jenis Alat
             </p>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-              {KATEGORI_CARDS.map((item) => {
-                const Icon = item.icon
+              {categoryLookup.active.map((cat) => {
+                const badge =
+                  cat.frekuensi === 'semester' ? cat.frekuensi_label || '1×/Semester' : ''
                 return (
                   <button
-                    key={item.id}
-                    onClick={() => pilihKategori(item.id)}
+                    key={cat.slug}
+                    onClick={() => pilihKategori(cat.slug)}
                     className="flex flex-col items-start rounded-2xl border border-green-100 bg-white p-4 text-left shadow-sm transition hover:border-green-600 hover:shadow-md"
                   >
                     <div className="flex w-full items-start justify-between gap-2">
-                      <span className={`rounded-xl p-2.5 ${item.color}`}>
-                        <Icon className="h-5 w-5" />
+                      <span className={`rounded-xl p-2.5 ${cat.color_class}`}>
+                        <CategoryIcon name={cat.icon} className="h-5 w-5" />
                       </span>
-                      {item.badge && (
+                      {badge && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                          {item.badge}
+                          {badge}
                         </span>
                       )}
                     </div>
                     <h2 className="mt-3 text-sm font-semibold leading-snug text-slate-900 sm:text-base">
-                      {item.title}
+                      {cat.label}
                     </h2>
-                    <p className="mt-0.5 text-xs text-slate-500">{item.desc}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">{cat.deskripsi}</p>
                   </button>
                 )
               })}
@@ -578,7 +536,7 @@ export default function FormInspeksi({ session }) {
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Camera className="h-5 w-5 text-green-700" />
               <h1 className="text-lg font-bold text-slate-900">
-                Scan QR {KATEGORI_LABEL[kategori] || kategori}
+                Scan QR {categoryLookup.labelMap[kategori] || kategori}
               </h1>
               {selectedConfig?.frekuensi === 'semester' && (
                 <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
@@ -663,8 +621,8 @@ export default function FormInspeksi({ session }) {
           </div>
 
           <h1 className="text-xl font-bold text-green-900 sm:text-2xl">
-            {FORM_TITLE[asset.kategori] ||
-              `Form Inspeksi ${KATEGORI_LABEL[asset.kategori] || asset.kategori}`}
+            {categoryLookup.titleMap[asset.kategori] ||
+              `Form Inspeksi ${categoryLookup.labelMap[asset.kategori] || asset.kategori}`}
           </h1>
 
           <form
@@ -703,7 +661,8 @@ export default function FormInspeksi({ session }) {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-xs font-semibold uppercase text-green-700">
-                      {KATEGORI_LABEL[asset.kategori] || asset.kategori} • {asset.kode_alat}
+                      {categoryLookup.labelMap[asset.kategori] || asset.kategori} •{' '}
+                      {asset.kode_alat}
                     </p>
                     {currentConfig?.frekuensi === 'semester' && (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -778,7 +737,7 @@ export default function FormInspeksi({ session }) {
               )}
             </div>
 
-            {/* Checklist Dinamis (APAR, Hydrant, dan 9 Alat Baru) */}
+            {/* Checklist Dinamis */}
             {currentConfig && (
               <div className="space-y-3">
                 <p className="text-sm font-semibold text-slate-800">
@@ -1066,16 +1025,12 @@ export default function FormInspeksi({ session }) {
         </section>
       )}
 
-      {/* Modal Riwayat Alat (dipakai saat menekan tombol Riwayat Alat di dalam form) */}
       <QrHistoryModal
         isOpen={Boolean(historyAsset)}
         asset={historyAsset}
+        labelMap={categoryLookup.labelMap}
+        configMap={categoryLookup.configMap}
         onClose={() => setHistoryAsset(null)}
-        onInspectAsset={
-          step === 'form' && historyAsset?.id === asset?.id
-            ? undefined
-            : handleQuickSelectAsset
-        }
       />
     </main>
   )

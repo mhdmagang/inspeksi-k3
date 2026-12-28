@@ -47,7 +47,7 @@ function formatCheckKey(key) {
     .replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
-function parseHasilCek(hasilCek, effDate) {
+function parseHasilCek(hasilCek, effDate, catConfig = null) {
   if (!hasilCek || typeof hasilCek !== 'object' || Array.isArray(hasilCek)) {
     return { entries: [], ttdUrl: '', tipeKotak: '' }
   }
@@ -59,7 +59,7 @@ function parseHasilCek(hasilCek, effDate) {
 
   const entries = []
 
-  // 1. Daftar item checklist (APAR, Hydrant, 9 alat baru, & P3K)
+  // 1. Daftar item checklist (APAR, Hydrant, kategori dinamis, & P3K)
   if (hasilCek.items && typeof hasilCek.items === 'object' && !Array.isArray(hasilCek.items)) {
     for (const [k, val] of Object.entries(hasilCek.items)) {
       if (val && typeof val === 'object' && 'aktual' in val && 'standar' in val) {
@@ -76,7 +76,10 @@ function parseHasilCek(hasilCek, effDate) {
           key: `item-${k}`,
           label: k,
           value: strVal,
-          isWarning: isNegativeAnswer(strVal),
+          isWarning: Boolean(
+            (catConfig?.negativeValue && strVal === catConfig.negativeValue) ||
+              isNegativeAnswer(strVal)
+          ),
         })
       }
     }
@@ -121,7 +124,10 @@ function parseHasilCek(hasilCek, effDate) {
         key: `legacy-${k}`,
         label: formatCheckKey(k),
         value: strVal,
-        isWarning: isNegativeAnswer(strVal),
+        isWarning: Boolean(
+          (catConfig?.negativeValue && strVal === catConfig.negativeValue) ||
+            isNegativeAnswer(strVal)
+        ),
       })
     }
   }
@@ -152,6 +158,8 @@ function getStatusBadge(status) {
 export default function QrHistoryModal({
   isOpen,
   asset,
+  labelMap,
+  configMap,
   onClose,
   onInspectAsset,
 }) {
@@ -202,8 +210,11 @@ export default function QrHistoryModal({
 
   if (!isOpen || !asset) return null
 
-  const katLabel = KATEGORI_LABEL[asset.kategori] || asset.kategori || '-'
-  const isSemester = getEquipmentConfig(asset.kategori)?.frekuensi === 'semester'
+  const katLabel =
+    labelMap?.[asset.kategori] || KATEGORI_LABEL[asset.kategori] || asset.kategori || '-'
+  const catConfig = configMap?.[asset.kategori] ?? getEquipmentConfig(asset.kategori)
+  const isSemester = catConfig?.frekuensi === 'semester'
+  const freqLabel = catConfig?.frekuensiLabel || getFrekuensiLabel(asset.kategori)
   const latestRow = rows[0] || null
   const latestStatus = latestRow?.status_hasil || asset.status || 'Belum Diinspeksi'
   const badge = getStatusBadge(latestStatus)
@@ -239,7 +250,7 @@ export default function QrHistoryModal({
               {isSemester && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
                   <CalendarClock className="h-3 w-3" />
-                  {getFrekuensiLabel(asset.kategori)}
+                  {freqLabel}
                 </span>
               )}
             </div>
@@ -292,7 +303,11 @@ export default function QrHistoryModal({
               const effDate = getEffectiveInspectionDate(row)
               const rowBadge = getStatusBadge(row.status_hasil)
               const RowIcon = rowBadge.Icon
-              const { entries, ttdUrl, tipeKotak } = parseHasilCek(row.hasil_cek, effDate)
+              const { entries, ttdUrl, tipeKotak } = parseHasilCek(
+                row.hasil_cek,
+                effDate,
+                catConfig
+              )
               const isExpanded = expandedId === row.id
 
               return (

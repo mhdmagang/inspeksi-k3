@@ -13,46 +13,20 @@ import {
   RotateCcw,
   LayoutList,
   CalendarClock,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import {
-  ALL_KATEGORI_KEYS,
-  KATEGORI_LABEL,
-  formatTanggalID,
-  getEquipmentConfig,
-  getFrekuensiLabel,
-} from '../lib/helpers'
+import { formatTanggalID } from '../lib/helpers'
+import { buildCategoryLookup, fetchEquipmentCategories } from '../lib/categoryStore'
 import CustomSelect from '../components/CustomSelect'
 import QrDownloadSection from '../components/QrDownloadSection'
 import InspectionCompliancePanel from '../components/InspectionCompliancePanel'
+import AdminCategoryManager from '../components/AdminCategoryManager'
 import { exportLaporanExcel } from '../lib/exportExcel'
 import {
   buildComplianceReport,
   getCurrentYearMonth,
 } from '../lib/inspectionTracking'
-
-const ADMIN_KATEGORI_OPTIONS = [
-  { value: 'apar', label: 'APAR', hint: 'Alat Pemadam Api Ringan' },
-  { value: 'hydrant', label: 'Hydrant', hint: 'Box & instalasi hydrant' },
-  { value: 'p3k', label: 'Kotak P3K', hint: 'Pertolongan Pertama Pada Kecelakaan' },
-  { value: 'emergency_exit', label: 'Emergency Exit Doors', hint: 'Pintu jalur evakuasi' },
-  { value: 'fire_monitor', label: 'Fire Monitor', hint: 'Hose & monitor pemadam' },
-  { value: 'pump_hydrant', label: 'Pump Hydrant', hint: 'Jockey, electric & engine pump' },
-  {
-    value: 'secondary_containment',
-    label: 'Secondary Containment',
-    hint: 'Penampung limbah • 1×/Semester',
-  },
-  { value: 'spill_kit', label: 'Spill Kit', hint: 'Perlengkapan penanganan tumpahan' },
-  {
-    value: 'evacuation_stretcher',
-    label: 'Portable Evacuation Stretcher',
-    hint: 'Tandu evakuasi portabel',
-  },
-  { value: 'emergency_shower', label: 'Emergency Shower', hint: 'Pancuran darurat' },
-  { value: 'emergency_lighting', label: 'Emergency Lighting', hint: 'Lampu darurat' },
-  { value: 'emergency_eyewash', label: 'Emergency Eyewash', hint: 'Pencuci mata darurat' },
-]
 
 const APAR_JENIS_OPTIONS = [
   { value: 'CO2', label: 'CO2', hint: 'Carbon Dioxide' },
@@ -90,12 +64,6 @@ const KODE_PLACEHOLDER = {
   p3k: 'mis. P3K-002',
 }
 
-function getKodePlaceholder(kategori) {
-  if (KODE_PLACEHOLDER[kategori]) return KODE_PLACEHOLDER[kategori]
-  const prefix = getEquipmentConfig(kategori)?.kodePrefix || 'ALAT'
-  return `mis. ${prefix}-001`
-}
-
 function getLokasiPlaceholder(kategori) {
   if (kategori === 'hydrant') return 'mis. Line 1, Depan Loading SF'
   return 'mis. Area Produksi, Gudang, atau Office'
@@ -113,9 +81,10 @@ function getStatusBadgeClass(status) {
 }
 
 export default function AdminPanel() {
-  const [activeTab, setActiveTab] = useState('alat') // 'alat' | 'qr' | 'tracking'
+  const [activeTab, setActiveTab] = useState('alat') // 'alat' | 'qr' | 'tracking' | 'kategori'
   const [assets, setAssets] = useState([])
   const [inspections, setInspections] = useState([])
+  const [categoryRows, setCategoryRows] = useState([])
   const [loadingAssets, setLoadingAssets] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -142,13 +111,56 @@ export default function AdminPanel() {
     p3k_tipe: 'A',
   })
 
+  const categoryLookup = useMemo(() => buildCategoryLookup(categoryRows), [categoryRows])
+
+  const handleCategoriesChanged = useCallback((rows) => {
+    setCategoryRows(rows || [])
+  }, [])
+
+  const adminKategoriOptions = useMemo(
+    () =>
+      categoryLookup.active.map((cat) => {
+        const isSemester = cat.frekuensi === 'semester'
+        const freqText = cat.frekuensi_label || '1×/Semester'
+        const hint = isSemester
+          ? [cat.deskripsi, freqText].filter(Boolean).join(' • ')
+          : cat.deskripsi
+        return {
+          value: cat.slug,
+          label: cat.label,
+          ...(hint ? { hint } : {}),
+        }
+      }),
+    [categoryLookup.active]
+  )
+
+  const selectedKategori = useMemo(() => {
+    if (adminKategoriOptions.some((o) => o.value === form.kategori)) {
+      return form.kategori
+    }
+    return adminKategoriOptions[0]?.value || 'apar'
+  }, [adminKategoriOptions, form.kategori])
+
+  const getKodePlaceholder = useCallback(
+    (kat) => {
+      if (KODE_PLACEHOLDER[kat]) return KODE_PLACEHOLDER[kat]
+      const prefix =
+        categoryLookup.configMap[kat]?.kodePrefix ||
+        categoryLookup.all.find((c) => c.slug === kat)?.kode_prefix ||
+        'ALAT'
+      return `mis. ${prefix}-001`
+    },
+    [categoryLookup.all, categoryLookup.configMap]
+  )
+
   const loadData = useCallback(async () => {
-    const [assetsRes, inspectionsRes] = await Promise.all([
+    const [assetsRes, inspectionsRes, catRes] = await Promise.all([
       supabase.from('assets').select('*').order('created_at', { ascending: false }),
       supabase
         .from('inspections')
         .select('id, asset_id, tanggal_inspeksi, inspector_name, status_hasil, hasil_cek')
         .order('tanggal_inspeksi', { ascending: false }),
+      fetchEquipmentCategories(),
     ])
 
     if (assetsRes.error) {
@@ -161,18 +173,23 @@ export default function AdminPanel() {
       setInspections(inspectionsRes.data || [])
     }
 
+    if (!catRes.error) {
+      setCategoryRows(catRes.rows || [])
+    }
+
     setLoadingAssets(false)
   }, [])
 
   useEffect(() => {
     let active = true
     async function init() {
-      const [assetsRes, inspectionsRes] = await Promise.all([
+      const [assetsRes, inspectionsRes, catRes] = await Promise.all([
         supabase.from('assets').select('*').order('created_at', { ascending: false }),
         supabase
           .from('inspections')
           .select('id, asset_id, tanggal_inspeksi, inspector_name, status_hasil, hasil_cek')
           .order('tanggal_inspeksi', { ascending: false }),
+        fetchEquipmentCategories(),
       ])
 
       if (!active) return
@@ -185,6 +202,10 @@ export default function AdminPanel() {
 
       if (!inspectionsRes.error) {
         setInspections(inspectionsRes.data || [])
+      }
+
+      if (!catRes.error) {
+        setCategoryRows(catRes.rows || [])
       }
 
       setLoadingAssets(false)
@@ -216,17 +237,25 @@ export default function AdminPanel() {
 
   const generatedNamaAlat = useMemo(() => {
     const kodeClean = form.kode_alat.trim().toUpperCase()
-    if (form.kategori === 'apar') {
+    if (selectedKategori === 'apar') {
       return ['APAR', jenisAparFinal, volumeAparFinal].filter(Boolean).join(' ')
     }
-    if (form.kategori === 'p3k') {
+    if (selectedKategori === 'p3k') {
       return `Kotak P3K Tipe ${form.p3k_tipe}`
     }
-    const cfg = getEquipmentConfig(form.kategori)
-    return cfg?.defaultName || KATEGORI_LABEL[form.kategori] || kodeClean
-  }, [form.kategori, form.kode_alat, form.p3k_tipe, jenisAparFinal, volumeAparFinal])
+    const cfg = categoryLookup.configMap[selectedKategori]
+    return cfg?.defaultName || categoryLookup.labelMap[selectedKategori] || kodeClean
+  }, [
+    selectedKategori,
+    form.kode_alat,
+    form.p3k_tipe,
+    jenisAparFinal,
+    volumeAparFinal,
+    categoryLookup.configMap,
+    categoryLookup.labelMap,
+  ])
 
-  const selectedEqConfig = getEquipmentConfig(form.kategori)
+  const selectedEqConfig = categoryLookup.configMap[selectedKategori] || null
 
   function handleKategoriChange(nextKategori) {
     setNotice(null)
@@ -249,7 +278,7 @@ export default function AdminPanel() {
       return
     }
 
-    if (form.kategori === 'apar') {
+    if (selectedKategori === 'apar') {
       if (!jenisAparFinal) {
         setNotice({ type: 'error', text: 'Silakan isi jenis APAR terlebih dahulu.' })
         return
@@ -262,11 +291,11 @@ export default function AdminPanel() {
 
     const payload = {
       kode_alat: kodeClean,
-      kategori: form.kategori,
+      kategori: selectedKategori,
       nama_alat: generatedNamaAlat,
       lokasi: lokasiClean,
       spesifikasi: null,
-      tgl_kedaluwarsa: form.kategori === 'apar' ? form.tgl_kedaluwarsa || null : null,
+      tgl_kedaluwarsa: selectedKategori === 'apar' ? form.tgl_kedaluwarsa || null : null,
     }
 
     setSubmitting(true)
@@ -284,6 +313,7 @@ export default function AdminPanel() {
 
     setForm((prev) => ({
       ...prev,
+      kategori: selectedKategori,
       kode_alat: '',
       lokasi: '',
       tgl_kedaluwarsa: '',
@@ -348,21 +378,30 @@ export default function AdminPanel() {
     }
   }
 
-  // Hitung opsi filter + jumlah untuk seluruh 12 kategori
+  // Hitung opsi filter + jumlah untuk seluruh kategori (termasuk kategori baru & yang nonaktif namun masih punya aset)
   const kategoriFilterOptions = useMemo(() => {
-    const counts = Object.fromEntries(ALL_KATEGORI_KEYS.map((k) => [k, 0]))
+    const counts = {}
     for (const a of assets) {
       counts[a.kategori] = (counts[a.kategori] || 0) + 1
     }
+
+    const keys = categoryLookup.all
+      .filter((c) => c.is_active || (counts[c.slug] || 0) > 0)
+      .map((c) => c.slug)
+
+    Object.keys(counts).forEach((k) => {
+      if (!keys.includes(k)) keys.push(k)
+    })
+
     return [
       { value: 'semua', label: 'Semua Alat', count: assets.length },
-      ...ALL_KATEGORI_KEYS.map((k) => ({
+      ...keys.map((k) => ({
         value: k,
-        label: KATEGORI_LABEL[k] || k,
+        label: categoryLookup.labelMap[k] || k,
         count: counts[k] || 0,
       })),
     ]
-  }, [assets])
+  }, [assets, categoryLookup.all, categoryLookup.labelMap])
 
   const statusFilterOptions = useMemo(() => {
     const countMap = new Map()
@@ -393,13 +432,13 @@ export default function AdminPanel() {
         a.kode_alat,
         a.nama_alat,
         a.lokasi,
-        KATEGORI_LABEL[a.kategori] || a.kategori,
+        categoryLookup.labelMap[a.kategori] || a.kategori,
       ]
         .join(' ')
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [assets, searchQuery, filterKategori, filterStatus])
+  }, [assets, searchQuery, filterKategori, filterStatus, categoryLookup.labelMap])
 
   const isFiltered =
     searchQuery.trim() !== '' || filterKategori !== 'semua' || filterStatus !== 'semua'
@@ -435,6 +474,13 @@ export default function AdminPanel() {
       icon: CalendarClock,
       badge: !loadingAssets && uncheckedCountThisMonth > 0 ? uncheckedCountThisMonth : null,
       badgeCls: 'bg-amber-100 text-amber-800',
+    },
+    {
+      key: 'kategori',
+      label: 'Kelola Jenis & Form',
+      icon: SlidersHorizontal,
+      badge: categoryLookup.active.length > 0 ? categoryLookup.active.length : null,
+      badgeCls: 'bg-slate-100 text-slate-700',
     },
   ]
 
@@ -498,21 +544,21 @@ export default function AdminPanel() {
               <div className="w-full sm:w-72">
                 <label className={labelClass}>Jenis Alat</label>
                 <CustomSelect
-                  value={form.kategori}
-                  options={ADMIN_KATEGORI_OPTIONS}
+                  value={selectedKategori}
+                  options={adminKategoriOptions}
                   onChange={handleKategoriChange}
                   ariaLabel="Pilih jenis alat"
                 />
               </div>
               {selectedEqConfig?.frekuensi === 'semester' && (
                 <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
-                  Frekuensi inspeksi: {getFrekuensiLabel(form.kategori)} (2× setahun)
+                  Frekuensi inspeksi: {selectedEqConfig.frekuensiLabel || '1×/Semester'} (2× setahun)
                 </span>
               )}
             </div>
 
             {/* Field Dinamis Berdasarkan Jenis Alat */}
-            {form.kategori === 'apar' ? (
+            {selectedKategori === 'apar' ? (
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <label className={labelClass}>Kode Alat</label>
@@ -587,7 +633,7 @@ export default function AdminPanel() {
                   />
                 </div>
               </div>
-            ) : form.kategori === 'p3k' ? (
+            ) : selectedKategori === 'p3k' ? (
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <label className={labelClass}>Kode Alat</label>
@@ -627,7 +673,7 @@ export default function AdminPanel() {
                   <label className={labelClass}>Kode Alat</label>
                   <input
                     required
-                    placeholder={getKodePlaceholder(form.kategori)}
+                    placeholder={getKodePlaceholder(selectedKategori)}
                     value={form.kode_alat}
                     onChange={(e) => setForm({ ...form, kode_alat: e.target.value })}
                     className={inputClass}
@@ -638,7 +684,7 @@ export default function AdminPanel() {
                   <label className={labelClass}>Lokasi Penempatan</label>
                   <input
                     required
-                    placeholder={getLokasiPlaceholder(form.kategori)}
+                    placeholder={getLokasiPlaceholder(selectedKategori)}
                     value={form.lokasi}
                     onChange={(e) => setForm({ ...form, lokasi: e.target.value })}
                     className={inputClass}
@@ -676,7 +722,7 @@ export default function AdminPanel() {
           {qrAsset && (
             <section className="mx-auto max-w-sm rounded-2xl border border-slate-300 bg-white p-6 text-center shadow-sm">
               <p className="text-xs font-semibold uppercase text-emerald-700">
-                {KATEGORI_LABEL[qrAsset.kategori] || qrAsset.kategori}
+                {categoryLookup.labelMap[qrAsset.kategori] || qrAsset.kategori}
               </p>
               <h2 className="text-lg font-bold text-slate-900">{qrAsset.kode_alat}</h2>
               <p className="mb-4 text-xs text-slate-500">{qrAsset.lokasi}</p>
@@ -821,7 +867,8 @@ export default function AdminPanel() {
                     </tr>
                   ) : (
                     filteredAssets.map((a) => {
-                      const isSemester = getEquipmentConfig(a.kategori)?.frekuensi === 'semester'
+                      const cfg = categoryLookup.configMap[a.kategori]
+                      const isSemester = cfg?.frekuensi === 'semester'
                       return (
                         <tr key={a.id} className="hover:bg-slate-50">
                           <td className="px-4 py-3 font-semibold whitespace-nowrap">
@@ -833,10 +880,10 @@ export default function AdminPanel() {
                             </Link>
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            <div>{KATEGORI_LABEL[a.kategori] || a.kategori}</div>
+                            <div>{categoryLookup.labelMap[a.kategori] || a.kategori}</div>
                             {isSemester && (
                               <span className="mt-0.5 inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
-                                {getFrekuensiLabel(a.kategori)}
+                                {cfg?.frekuensiLabel || '1×/Semester'}
                               </span>
                             )}
                           </td>
@@ -897,6 +944,13 @@ export default function AdminPanel() {
       {activeTab === 'tracking' && (
         <div className="print:hidden">
           <InspectionCompliancePanel assets={assets} inspections={inspections} />
+        </div>
+      )}
+
+      {/* TAB 4: Kelola Jenis Alat & Pertanyaan Form */}
+      {activeTab === 'kategori' && (
+        <div className="print:hidden">
+          <AdminCategoryManager onCategoriesChanged={handleCategoriesChanged} />
         </div>
       )}
     </main>
