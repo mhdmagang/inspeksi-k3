@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   Download,
@@ -17,7 +19,14 @@ import {
   Search,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { KATEGORI_LABEL, formatTanggalID } from '../lib/helpers'
+import {
+  ALL_KATEGORI_KEYS,
+  KATEGORI_LABEL,
+  formatTanggalID,
+  getEquipmentConfig,
+  getFrekuensiLabel,
+  isNegativeAnswer,
+} from '../lib/helpers'
 import CustomSelect from '../components/CustomSelect'
 import MediaLightbox from '../components/MediaLightbox'
 import {
@@ -46,9 +55,13 @@ const BULAN_OPTIONS = [
 
 const ALAT_OPTIONS = [
   { value: 'semua', label: 'Semua Alat' },
-  { value: 'apar', label: 'APAR' },
-  { value: 'hydrant', label: 'Hydrant' },
-  { value: 'p3k', label: 'Kotak P3K' },
+  ...ALL_KATEGORI_KEYS.map((key) => ({
+    value: key,
+    label: KATEGORI_LABEL[key] || key,
+    ...(getEquipmentConfig(key)?.frekuensi === 'semester'
+      ? { hint: getFrekuensiLabel(key) }
+      : {}),
+  })),
 ]
 
 const STATUS_OPTIONS = [
@@ -117,30 +130,50 @@ function ringkasTemuan(row, todayStr) {
   const jenis = hasil._jenis
   const temuan = []
 
-  if (jenis === 'apar') {
-    Object.entries(hasil.items || {}).forEach(([label, val]) => {
-      if (val === 'Tidak') temuan.push(label)
-    })
-  } else if (jenis === 'hydrant') {
-    Object.entries(hasil.items || {}).forEach(([label, val]) => {
-      if (val === 'Tidak OK') temuan.push(label)
-    })
-  } else if (jenis === 'p3k') {
+  if (jenis === 'p3k') {
     Object.entries(hasil.items || {}).forEach(([nama, detail]) => {
       const aktual = Number(detail?.aktual ?? 0)
       const standar = Number(detail?.standar ?? 0)
       if (aktual < standar) temuan.push(`${nama} (${aktual}/${standar})`)
     })
+
+    const refDate = row?.effectiveDate || todayStr
     Object.entries(hasil.kadaluarsa || {}).forEach(([nama, expDate]) => {
-      if (expDate && expDate < todayStr) temuan.push(`${nama} kedaluwarsa`)
+      if (expDate && expDate < refDate) temuan.push(`${nama} kedaluwarsa`)
     })
-  } else {
+  } else if (jenis && hasil.items && typeof hasil.items === 'object') {
+    Object.entries(hasil.items).forEach(([label, val]) => {
+      if (isNegativeAnswer(val)) temuan.push(`${label} (${val})`)
+    })
+  } else if (!jenis) {
     Object.entries(hasil).forEach(([label, val]) => {
-      if (val === 'Tidak OK') temuan.push(label)
+      if (label.startsWith('_') || label === 'tanda_tangan_url' || label === 'tanggal_pengecekan') {
+        return
+      }
+      if (typeof val === 'string' && isNegativeAnswer(val)) {
+        temuan.push(`${label} (${val})`)
+      }
     })
   }
 
   return temuan
+}
+
+function extractIsianTambahan(row) {
+  const tambahan = row?.hasil_cek?.isian_tambahan
+  if (!tambahan || typeof tambahan !== 'object') return []
+
+  return Object.entries(tambahan)
+    .map(([key, info]) => {
+      if (info && typeof info === 'object') {
+        const label = String(info.label || key).replace(/:\s*$/, '').trim()
+        const value = String(info.value ?? '').trim()
+        return value ? { key, label, value } : null
+      }
+      const value = String(info ?? '').trim()
+      return value ? { key, label: key, value } : null
+    })
+    .filter(Boolean)
 }
 
 async function fetchDashboardData() {
@@ -190,7 +223,7 @@ export default function Dashboard() {
   // 4 Box Filter
   const [filterPeriode, setFilterPeriode] = useState('last12') // 'last12' | 'all' | '2026' | ...
   const [filterBulan, setFilterBulan] = useState('all') // 'all' | '01'..'12'
-  const [filterAlat, setFilterAlat] = useState('semua') // 'semua' | 'apar' | 'hydrant' | 'p3k'
+  const [filterAlat, setFilterAlat] = useState('semua') // 'semua' | key dari ALL_KATEGORI_KEYS
   const [filterStatus, setFilterStatus] = useState('semua') // 'semua' | 'Laik' | 'Perlu Perbaikan'
 
   // UI state
@@ -370,11 +403,10 @@ export default function Dashboard() {
     }
 
     const overall = buildCatStats(assetsByCategory)
-    const perCategory = {
-      apar: buildCatStats(assets.filter((a) => a.kategori === 'apar')),
-      hydrant: buildCatStats(assets.filter((a) => a.kategori === 'hydrant')),
-      p3k: buildCatStats(assets.filter((a) => a.kategori === 'p3k')),
-    }
+    const perCategory = {}
+    ALL_KATEGORI_KEYS.forEach((kat) => {
+      perCategory[kat] = buildCatStats(assets.filter((a) => a.kategori === kat))
+    })
 
     const laikTx = periodInspections.filter((r) => r.status_hasil === 'Laik').length
     const perluTx = periodInspections.filter((r) => r.status_hasil !== 'Laik').length
@@ -473,13 +505,15 @@ export default function Dashboard() {
     }
   }, [filterPeriode, filterBulan, filteredInspections, last12Months])
 
-  // Data Grafik Perbandingan Kategori Alat
+  // Data Grafik Horizontal Perbandingan Kategori Alat (12 kategori rapi)
   const categoryBarData = useMemo(() => {
-    const items = [
-      { key: 'apar', label: 'APAR', shortLabel: 'APAR', laik: 0, perlu: 0 },
-      { key: 'hydrant', label: 'Hydrant', shortLabel: 'Hydrant', laik: 0, perlu: 0 },
-      { key: 'p3k', label: 'Kotak P3K', shortLabel: 'Kotak P3K', laik: 0, perlu: 0 },
-    ]
+    const items = ALL_KATEGORI_KEYS.map((key, idx) => ({
+      key,
+      label: KATEGORI_LABEL[key] || key,
+      laik: 0,
+      perlu: 0,
+      _idx: idx,
+    }))
     const map = new Map(items.map((i) => [i.key, i]))
     filteredInspections.forEach((row) => {
       const target = map.get(row.assets?.kategori)
@@ -488,6 +522,13 @@ export default function Dashboard() {
       else target.perlu += 1
     })
     return items
+      .sort((a, b) => {
+        const diff = b.laik + b.perlu - (a.laik + a.perlu)
+        if (diff !== 0) return diff
+        if (b.perlu !== a.perlu) return b.perlu - a.perlu
+        return a._idx - b._idx
+      })
+      .map(({ key, label, laik, perlu }) => ({ key, label, laik, perlu }))
   }, [filteredInspections])
 
   // Data Grafik Horizontal Lokasi
@@ -565,7 +606,7 @@ export default function Dashboard() {
     return alerts.sort((a, b) => a.daysLeft - b.daysLeft)
   }, [assetsByCategory, enrichedInspections, filterAlat, todayStr])
 
-  // Daftar riwayat dengan pencarian teks cepat
+  // Daftar riwayat dengan pencarian teks cepat (termasuk isian tambahan)
   const tableRows = useMemo(() => {
     const q = searchText.trim().toLowerCase()
     if (!q) return filteredInspections
@@ -573,39 +614,43 @@ export default function Dashboard() {
       const kode = (row.assets?.kode_alat || '').toLowerCase()
       const lokasi = (row.assets?.lokasi || '').toLowerCase()
       const nama = (row.assets?.nama_alat || '').toLowerCase()
+      const katLabel = (KATEGORI_LABEL[row.assets?.kategori] || '').toLowerCase()
       const insp = (row.inspector_name || '').toLowerCase()
       const cat = (row.catatan || '').toLowerCase()
+      const extraText = extractIsianTambahan(row)
+        .map((item) => `${item.label} ${item.value}`)
+        .join(' ')
+        .toLowerCase()
       return (
         kode.includes(q) ||
         lokasi.includes(q) ||
         nama.includes(q) ||
+        katLabel.includes(q) ||
         insp.includes(q) ||
-        cat.includes(q)
+        cat.includes(q) ||
+        extraText.includes(q)
       )
     })
   }, [filteredInspections, searchText])
 
-  // Helper membangun spesifikasi PNG untuk masing-masing grafik
+  // Helper membangun spesifikasi PNG sesuai grafik yang tampil
   function getAllVisibleChartSpecs() {
     const specs = []
     if (filterAlat === 'semua') {
-      ;['apar', 'hydrant', 'p3k'].forEach((kat) => {
-        const s = unitStats.perCategory[kat]
-        specs.push({
-          type: 'donut',
-          title: `Status Unit — ${KATEGORI_LABEL[kat]}`,
-          laik: s.laik,
-          perlu: s.perlu,
-          belum: s.belum,
-          statusFilter: filterStatus,
-          badgeText: activeFilterLabel,
-        })
-      })
-    } else {
-      const s = unitStats.perCategory[filterAlat]
       specs.push({
         type: 'donut',
-        title: `Status Unit — ${KATEGORI_LABEL[filterAlat]}`,
+        title: 'Status Unit — Semua Alat K3',
+        laik: unitStats.overall.laik,
+        perlu: unitStats.overall.perlu,
+        belum: unitStats.overall.belum,
+        statusFilter: filterStatus,
+        badgeText: activeFilterLabel,
+      })
+    } else {
+      const s = unitStats.perCategory[filterAlat] || { laik: 0, perlu: 0, belum: 0 }
+      specs.push({
+        type: 'donut',
+        title: `Status Unit — ${KATEGORI_LABEL[filterAlat] || filterAlat}`,
         laik: s.laik,
         perlu: s.perlu,
         belum: s.belum,
@@ -623,7 +668,7 @@ export default function Dashboard() {
 
     if (filterAlat === 'semua') {
       specs.push({
-        type: 'column',
+        type: 'horizontal',
         title: 'Perbandingan Inspeksi per Kategori Alat',
         data: categoryBarData,
         badgeText: activeFilterLabel,
@@ -691,6 +736,9 @@ export default function Dashboard() {
       ? Math.round((unitStats.overall.perlu / unitStats.overall.sudah) * 100)
       : 0
 
+  const selectedIsSemester =
+    filterAlat !== 'semua' && getEquipmentConfig(filterAlat)?.frekuensi === 'semester'
+
   return (
     <main className="mx-auto max-w-6xl space-y-5 px-3 py-5 sm:space-y-6 sm:px-4 sm:py-7">
       {/* Header & 4 Box Filter */}
@@ -703,7 +751,7 @@ export default function Dashboard() {
                 Dashboard Monitoring Inspeksi K3
               </h1>
               <p className="text-xs text-slate-500 sm:text-sm">
-                Rekapitulasi kondisi APAR, Hydrant, dan Kotak P3K
+                Rekapitulasi kondisi {ALL_KATEGORI_KEYS.length} jenis peralatan &amp; fasilitas K3
                 {lastUpdated && (
                   <span className="ml-2 inline-flex items-center gap-1 text-green-700">
                     • Diperbarui {lastUpdated}
@@ -785,9 +833,7 @@ export default function Dashboard() {
                   : 'Pilih bulan'
               }
             >
-              <span className="mb-1 block text-[11px] font-medium text-slate-500">
-                Bulan
-              </span>
+              <span className="mb-1 block text-[11px] font-medium text-slate-500">Bulan</span>
               <CustomSelect
                 value={filterBulan}
                 options={BULAN_OPTIONS}
@@ -869,7 +915,7 @@ export default function Dashboard() {
 
       {/* 5 Kartu KPI (Statis — tidak bisa diklik) */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {/* KPI 1: Total Aset (Solid Hijau Clariant) */}
+        {/* KPI 1: Total Aset */}
         <div className="card-enter col-span-2 flex flex-col justify-between rounded-2xl bg-gradient-to-br from-green-800 to-green-700 p-4 text-white shadow-sm sm:col-span-1">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-green-100">
@@ -879,7 +925,11 @@ export default function Dashboard() {
           </div>
           <p className="mt-2 text-3xl font-bold tabular-nums">{unitStats.overall.total}</p>
           <p className="mt-1 text-[11px] text-green-100">
-            {filterAlat === 'semua' ? 'APAR, Hydrant & P3K' : KATEGORI_LABEL[filterAlat]}
+            {filterAlat === 'semua'
+              ? `${ALL_KATEGORI_KEYS.length} kategori alat K3`
+              : `${KATEGORI_LABEL[filterAlat] || filterAlat}${
+                  selectedIsSemester ? ` • ${getFrekuensiLabel(filterAlat)}` : ''
+                }`}
           </p>
         </div>
 
@@ -955,49 +1005,198 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* Mini Donut Charts per Alat (atau 1 Focused Card saat pilih 1 alat) */}
-      <section
-        className={
-          filterAlat === 'semua'
-            ? 'grid grid-cols-1 gap-4 md:grid-cols-3'
-            : 'grid grid-cols-1'
-        }
-      >
-        {(filterAlat === 'semua' ? ['apar', 'hydrant', 'p3k'] : [filterAlat]).map((kat) => {
-          const stats = unitStats.perCategory[kat]
-          const donutKey = `donut-${kat}`
-          return (
-            <DonutChartCard
-              key={kat}
-              title={`Status ${KATEGORI_LABEL[kat]}`}
-              subtitle={`${stats.total} unit terdaftar`}
-              laik={stats.laik}
-              perlu={stats.perlu}
-              belum={stats.belum}
-              statusFilter={filterStatus}
-              badgeText={activeFilterLabel}
-              expanded={filterAlat !== 'semua'}
-              animationKey={`${kat}-${animKey}`}
-              downloading={downloadingKey === donutKey}
-              onDownload={() =>
-                handleDownloadSingle(
-                  donutKey,
-                  {
-                    type: 'donut',
-                    title: `Status Unit — ${KATEGORI_LABEL[kat]}`,
-                    laik: stats.laik,
-                    perlu: stats.perlu,
-                    belum: stats.belum,
-                    statusFilter: filterStatus,
-                    badgeText: activeFilterLabel,
-                  },
-                  `status-${kat}-${todayStr}.png`
+      {/* Status Unit: 1 Donut Total + 1 Kartu Ringkasan 12 Kategori (atau 1 Donut fokus saat filter 1 alat) */}
+      {filterAlat === 'semua' ? (
+        <section className="space-y-4">
+          <DonutChartCard
+            title="Status Semua Unit K3"
+            subtitle={`${unitStats.overall.total} unit terdaftar dari ${ALL_KATEGORI_KEYS.length} kategori`}
+            laik={unitStats.overall.laik}
+            perlu={unitStats.overall.perlu}
+            belum={unitStats.overall.belum}
+            statusFilter={filterStatus}
+            badgeText={activeFilterLabel}
+            expanded
+            animationKey={`all-${animKey}`}
+            downloading={downloadingKey === 'donut-all'}
+            onDownload={() =>
+              handleDownloadSingle(
+                'donut-all',
+                {
+                  type: 'donut',
+                  title: 'Status Unit — Semua Alat K3',
+                  laik: unitStats.overall.laik,
+                  perlu: unitStats.overall.perlu,
+                  belum: unitStats.overall.belum,
+                  statusFilter: filterStatus,
+                  badgeText: activeFilterLabel,
+                },
+                `status-semua-alat-${todayStr}.png`
+              )
+            }
+          />
+
+          <div className="card-enter rounded-2xl border border-green-100 bg-white p-4 shadow-sm sm:p-5">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="h-5 w-1 rounded-full bg-green-700" />
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 sm:text-base">
+                    Ringkasan per Kategori ({ALL_KATEGORI_KEYS.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Klik kategori untuk melihat grafik dan riwayat khusus alat tersebut
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-green-600" /> Laik
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Perbaikan
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-amber-300" /> Belum Dicek
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {ALL_KATEGORI_KEYS.map((kat) => {
+                const s = unitStats.perCategory[kat] || {
+                  total: 0,
+                  laik: 0,
+                  perlu: 0,
+                  belum: 0,
+                  sudah: 0,
+                }
+                const isSemester = getEquipmentConfig(kat)?.frekuensi === 'semester'
+                const laikW = s.total > 0 ? (s.laik / s.total) * 100 : 0
+                const perluW = s.total > 0 ? (s.perlu / s.total) * 100 : 0
+                const belumW = s.total > 0 ? (s.belum / s.total) * 100 : 0
+
+                return (
+                  <button
+                    key={kat}
+                    type="button"
+                    onClick={() => {
+                      setFilterAlat(kat)
+                      setVisibleRows(15)
+                    }}
+                    className="group flex flex-col justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 text-left transition hover:border-green-300 hover:bg-green-50/50 active:scale-[0.99]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-900 group-hover:text-green-900">
+                            {KATEGORI_LABEL[kat] || kat}
+                          </span>
+                          {isSemester && (
+                            <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                              {getFrekuensiLabel(kat)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          {s.total > 0 ? (
+                            <>
+                              <strong className="text-slate-700">{s.sudah}</strong>/{s.total} unit
+                              dicek
+                            </>
+                          ) : (
+                            'Belum ada unit terdaftar'
+                          )}
+                        </p>
+                      </div>
+                      <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-green-700" />
+                    </div>
+
+                    <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                      {s.total > 0 && (
+                        <div className="flex h-full w-full">
+                          <div
+                            className="bg-green-600 transition-all"
+                            style={{ width: `${laikW}%` }}
+                          />
+                          <div
+                            className="bg-red-500 transition-all"
+                            style={{ width: `${perluW}%` }}
+                          />
+                          <div
+                            className="bg-amber-300 transition-all"
+                            style={{ width: `${belumW}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] font-semibold tabular-nums">
+                      <span className="text-green-700">{s.laik} Laik</span>
+                      <span className={s.perlu > 0 ? 'text-red-600' : 'text-slate-400'}>
+                        {s.perlu} Temuan
+                      </span>
+                      <span className={s.belum > 0 ? 'text-amber-700' : 'text-slate-400'}>
+                        {s.belum} Belum
+                      </span>
+                    </div>
+                  </button>
                 )
-              }
-            />
-          )
-        })}
-      </section>
+              })}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setFilterAlat('semua')
+                setVisibleRows(15)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-green-200 bg-white px-3 py-1.5 text-xs font-semibold text-green-800 transition hover:bg-green-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Kembali ke semua {ALL_KATEGORI_KEYS.length} kategori
+            </button>
+            {selectedIsSemester && (
+              <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                Frekuensi inspeksi: {getFrekuensiLabel(filterAlat)} (2× setahun)
+              </span>
+            )}
+          </div>
+
+          <DonutChartCard
+            title={`Status ${KATEGORI_LABEL[filterAlat] || filterAlat}`}
+            subtitle={`${unitStats.perCategory[filterAlat]?.total || 0} unit terdaftar • Frekuensi: ${getFrekuensiLabel(filterAlat)}`}
+            laik={unitStats.perCategory[filterAlat]?.laik || 0}
+            perlu={unitStats.perCategory[filterAlat]?.perlu || 0}
+            belum={unitStats.perCategory[filterAlat]?.belum || 0}
+            statusFilter={filterStatus}
+            badgeText={activeFilterLabel}
+            expanded
+            animationKey={`${filterAlat}-${animKey}`}
+            downloading={downloadingKey === `donut-${filterAlat}`}
+            onDownload={() => {
+              const s = unitStats.perCategory[filterAlat] || { laik: 0, perlu: 0, belum: 0 }
+              handleDownloadSingle(
+                `donut-${filterAlat}`,
+                {
+                  type: 'donut',
+                  title: `Status Unit — ${KATEGORI_LABEL[filterAlat] || filterAlat}`,
+                  laik: s.laik,
+                  perlu: s.perlu,
+                  belum: s.belum,
+                  statusFilter: filterStatus,
+                  badgeText: activeFilterLabel,
+                },
+                `status-${filterAlat}-${todayStr}.png`
+              )
+            }}
+          />
+        </section>
+      )}
 
       {/* Grafik Utama Tren Inspeksi per Bulan / Minggu */}
       <section>
@@ -1028,19 +1227,18 @@ export default function Dashboard() {
         className={`grid grid-cols-1 gap-4 ${filterAlat === 'semua' ? 'lg:grid-cols-2' : ''}`}
       >
         {filterAlat === 'semua' && (
-          <StackedColumnChart
+          <HorizontalStackedBarChart
             title="Perbandingan Inspeksi per Alat"
             subtitle="Total inspeksi masuk menurut kategori alat"
             badgeText={activeFilterLabel}
             data={categoryBarData}
             animationKey={`cat-${animKey}`}
-            minScrollWidth={300}
             downloading={downloadingKey === 'category'}
             onDownload={() =>
               handleDownloadSingle(
                 'category',
                 {
-                  type: 'column',
+                  type: 'horizontal',
                   title: 'Perbandingan Inspeksi per Kategori Alat',
                   data: categoryBarData,
                   badgeText: activeFilterLabel,
@@ -1096,7 +1294,7 @@ export default function Dashboard() {
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
-            Dari master APAR &amp; cairan Kotak P3K terbaru
+            Dari master alat (APAR) &amp; cairan Kotak P3K terbaru
           </span>
         </div>
 
@@ -1129,9 +1327,7 @@ export default function Dashboard() {
                       </div>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          isExpired
-                            ? 'bg-red-600 text-white'
-                            : 'bg-amber-200 text-amber-900'
+                          isExpired ? 'bg-red-600 text-white' : 'bg-amber-200 text-amber-900'
                         }`}
                       >
                         {isExpired ? 'Lewat Batas' : `${al.daysLeft} hari`}
@@ -1181,7 +1377,7 @@ export default function Dashboard() {
                 setSearchText(e.target.value)
                 setVisibleRows(15)
               }}
-              placeholder="Cari kode, lokasi, inspektor..."
+              placeholder="Cari kode, alat, lokasi, inspektor..."
               className="min-h-9 w-full rounded-xl border border-white/20 bg-white/15 py-1.5 pl-9 pr-3 text-xs text-white placeholder:text-green-100/80 focus:border-white/50 focus:bg-white/20 focus:outline-none sm:text-sm"
             />
           </div>
@@ -1209,8 +1405,10 @@ export default function Dashboard() {
                   {tableRows.slice(0, visibleRows).map((row) => {
                     const kode = row.assets?.kode_alat || '-'
                     const kat = row.assets?.kategori
+                    const isSemester = getEquipmentConfig(kat)?.frekuensi === 'semester'
                     const ttdUrl = row.hasil_cek?.tanda_tangan_url || null
                     const temuan = ringkasTemuan(row, todayStr)
+                    const isianTambahan = extractIsianTambahan(row)
                     const isLaik = row.status_hasil === 'Laik'
 
                     return (
@@ -1226,10 +1424,19 @@ export default function Dashboard() {
                             {kode}
                             <ExternalLink className="h-3 w-3 opacity-60" />
                           </Link>
-                          <p className="text-xs font-medium text-slate-700">
-                            {KATEGORI_LABEL[kat] || '-'}
-                            {row.hasil_cek?.tipe_kotak ? ` • Tipe ${row.hasil_cek.tipe_kotak}` : ''}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-700">
+                            <span>
+                              {KATEGORI_LABEL[kat] || kat || '-'}
+                              {row.hasil_cek?.tipe_kotak
+                                ? ` • Tipe ${row.hasil_cek.tipe_kotak}`
+                                : ''}
+                            </span>
+                            {isSemester && (
+                              <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                                {getFrekuensiLabel(kat)}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500">{row.assets?.lokasi || '-'}</p>
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-700">
@@ -1238,9 +1445,7 @@ export default function Dashboard() {
                         <td className="max-w-xs px-4 py-3">
                           <span
                             className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                              isLaik
-                                ? 'bg-green-100 text-green-800'
-                                : 'bg-red-100 text-red-700'
+                              isLaik ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'
                             }`}
                           >
                             {row.status_hasil}
@@ -1249,6 +1454,18 @@ export default function Dashboard() {
                             <p className="mt-1.5 line-clamp-2 text-xs text-red-700">
                               Temuan: {temuan.join(', ')}
                             </p>
+                          )}
+                          {isianTambahan.length > 0 && (
+                            <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+                              {isianTambahan.map((extra) => (
+                                <p key={extra.key} className="line-clamp-2">
+                                  <span className="font-semibold text-slate-700">
+                                    {extra.label}:
+                                  </span>{' '}
+                                  {extra.value}
+                                </p>
+                              ))}
+                            </div>
                           )}
                           {row.catatan && (
                             <p className="mt-1 line-clamp-2 text-xs text-slate-500">
@@ -1315,8 +1532,10 @@ export default function Dashboard() {
               {tableRows.slice(0, visibleRows).map((row) => {
                 const kode = row.assets?.kode_alat || '-'
                 const kat = row.assets?.kategori
+                const isSemester = getEquipmentConfig(kat)?.frekuensi === 'semester'
                 const ttdUrl = row.hasil_cek?.tanda_tangan_url || null
                 const temuan = ringkasTemuan(row, todayStr)
+                const isianTambahan = extractIsianTambahan(row)
                 const isLaik = row.status_hasil === 'Laik'
 
                 return (
@@ -1333,11 +1552,18 @@ export default function Dashboard() {
                           {kode}
                           <ExternalLink className="h-3 w-3 opacity-60" />
                         </Link>
-                        <p className="text-xs text-slate-600">
-                          {KATEGORI_LABEL[kat] || '-'}
-                          {row.hasil_cek?.tipe_kotak ? ` Tipe ${row.hasil_cek.tipe_kotak}` : ''} •{' '}
-                          {row.assets?.lokasi || '-'}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                          <span>
+                            {KATEGORI_LABEL[kat] || kat || '-'}
+                            {row.hasil_cek?.tipe_kotak ? ` Tipe ${row.hasil_cek.tipe_kotak}` : ''} •{' '}
+                            {row.assets?.lokasi || '-'}
+                          </span>
+                          {isSemester && (
+                            <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                              {getFrekuensiLabel(kat)}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <span
                         className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -1349,12 +1575,24 @@ export default function Dashboard() {
                     </div>
 
                     <p className="text-xs text-slate-600">
-                      Inspektor: <strong className="text-slate-800">{row.inspector_name || '-'}</strong>
+                      Inspektor:{' '}
+                      <strong className="text-slate-800">{row.inspector_name || '-'}</strong>
                     </p>
 
                     {temuan.length > 0 && (
                       <div className="rounded-lg border border-red-100 bg-red-50/80 px-3 py-2 text-xs text-red-700">
                         <span className="font-semibold">Temuan:</span> {temuan.join(', ')}
+                      </div>
+                    )}
+
+                    {isianTambahan.length > 0 && (
+                      <div className="space-y-0.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                        {isianTambahan.map((extra) => (
+                          <p key={extra.key}>
+                            <span className="font-semibold text-slate-700">{extra.label}:</span>{' '}
+                            {extra.value}
+                          </p>
+                        ))}
                       </div>
                     )}
 

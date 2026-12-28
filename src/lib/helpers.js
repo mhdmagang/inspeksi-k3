@@ -1,3 +1,17 @@
+import {
+  ALL_KATEGORI_KEYS,
+  CHECKLIST_EQUIPMENT_CONFIG,
+  NEGATIVE_VALUES,
+  isNegativeAnswer,
+} from './equipmentConfig'
+
+export {
+  ALL_KATEGORI_KEYS,
+  CHECKLIST_EQUIPMENT_CONFIG,
+  NEGATIVE_VALUES,
+  isNegativeAnswer,
+}
+
 export function extractKodeAlat(rawValue) {
   const text = (rawValue || '').trim()
   if (!text) return ''
@@ -18,7 +32,21 @@ export const KATEGORI_LABEL = {
   apar: 'APAR',
   hydrant: 'Hydrant',
   p3k: 'Kotak P3K',
+  emergency_exit: 'Emergency Exit Doors',
+  fire_monitor: 'Fire Monitor',
+  pump_hydrant: 'Pump Hydrant',
+  secondary_containment: 'Secondary Containment',
+  spill_kit: 'Spill Kit',
+  evacuation_stretcher: 'Portable Evacuation Stretcher',
+  emergency_shower: 'Emergency Shower',
+  emergency_lighting: 'Emergency Lighting',
+  emergency_eyewash: 'Emergency Eyewash',
 }
+
+export const KATEGORI_OPTIONS = ALL_KATEGORI_KEYS.map((key) => ({
+  value: key,
+  label: KATEGORI_LABEL[key] || key,
+}))
 
 // Standar isi kotak P3K sesuai Permenakertrans No. 15 Tahun 2008
 export const P3K_STANDAR = [
@@ -45,7 +73,7 @@ export const P3K_STANDAR = [
   { nama: 'Daftar isi kotak', a: 1, b: 1, c: 1 },
 ]
 
-// Daftar aspek sementara (bisa kamu ubah/tambah kapan saja tanpa ubah database)
+// Daftar aspek untuk seluruh kategori (Hydrant & 9 alat baru sinkron dari equipmentConfig.js)
 export const DEFAULT_ASPEK = {
   apar: [
     'Kondisi selang baik dan tidak robek',
@@ -56,19 +84,49 @@ export const DEFAULT_ASPEK = {
     'Safety sign terpasang',
     'Belum kadaluarsa (masih berlaku)',
   ],
-  hydrant: [
-    'Box hydrant utuh & mudah dibuka',
-    'Selang tidak bocor/berjamur',
-    'Nozzle & coupling lengkap',
-    'Kran/valve tidak macet',
-    'Area depan bebas halangan',
-  ],
+  hydrant: CHECKLIST_EQUIPMENT_CONFIG.hydrant.items,
   p3k: [
     'Kotak bersih & tidak rusak',
     'Isi sesuai standar & lengkap',
     'Obat/antiseptik belum kedaluwarsa',
     'Daftar isi & kontak darurat tersedia',
   ],
+  ...Object.fromEntries(
+    Object.entries(CHECKLIST_EQUIPMENT_CONFIG)
+      .filter(([key]) => key !== 'hydrant')
+      .map(([key, cfg]) => [key, cfg.items])
+  ),
+}
+
+// Konfigurasi form checklist untuk APAR, Hydrant, dan 9 alat baru (selain Kotak P3K)
+export function getEquipmentConfig(kategori) {
+  if (kategori === 'apar') {
+    return {
+      kategori: 'apar',
+      label: 'APAR',
+      shortLabel: 'APAR',
+      kodePrefix: 'APAR',
+      defaultName: 'APAR',
+      frekuensi: 'bulanan',
+      frekuensiLabel: 'Bulanan',
+      options: ['Sesuai', 'Tidak Sesuai'],
+      positiveValue: 'Sesuai',
+      negativeValue: 'Tidak Sesuai',
+      noteLabel: 'Keterangan (opsional)',
+      notePlaceholder: 'Tambahkan keterangan bila diperlukan...',
+      items: DEFAULT_ASPEK.apar,
+      textFields: [],
+    }
+  }
+  return CHECKLIST_EQUIPMENT_CONFIG[kategori] || null
+}
+
+export function isChecklistKategori(kategori) {
+  return Boolean(getEquipmentConfig(kategori))
+}
+
+export function getFrekuensiLabel(kategori) {
+  return getEquipmentConfig(kategori)?.frekuensiLabel || 'Bulanan'
 }
 
 // Deteksi tipe P3K dari teks spesifikasi/nama alat: 'a', 'b', 'c', atau default 'a'

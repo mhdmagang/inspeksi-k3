@@ -1,3 +1,4 @@
+import ExportExcelMenu from '../components/ExportExcelMenu'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { QRCodeSVG } from 'qrcode.react'
@@ -13,14 +14,37 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { KATEGORI_LABEL, formatTanggalID } from '../lib/helpers'
+import {
+  ALL_KATEGORI_KEYS,
+  KATEGORI_LABEL,
+  formatTanggalID,
+  getEquipmentConfig,
+  getFrekuensiLabel,
+} from '../lib/helpers'
 import CustomSelect from '../components/CustomSelect'
 import { exportLaporanExcel } from '../lib/exportExcel'
 
-const KATEGORI_OPTIONS = [
+const ADMIN_KATEGORI_OPTIONS = [
   { value: 'apar', label: 'APAR', hint: 'Alat Pemadam Api Ringan' },
   { value: 'hydrant', label: 'Hydrant', hint: 'Box & instalasi hydrant' },
   { value: 'p3k', label: 'Kotak P3K', hint: 'Pertolongan Pertama Pada Kecelakaan' },
+  { value: 'emergency_exit', label: 'Emergency Exit Doors', hint: 'Pintu jalur evakuasi' },
+  { value: 'fire_monitor', label: 'Fire Monitor', hint: 'Hose & monitor pemadam' },
+  { value: 'pump_hydrant', label: 'Pump Hydrant', hint: 'Jockey, electric & engine pump' },
+  {
+    value: 'secondary_containment',
+    label: 'Secondary Containment',
+    hint: 'Penampung limbah • 1×/Semester',
+  },
+  { value: 'spill_kit', label: 'Spill Kit', hint: 'Perlengkapan penanganan tumpahan' },
+  {
+    value: 'evacuation_stretcher',
+    label: 'Portable Evacuation Stretcher',
+    hint: 'Tandu evakuasi portabel',
+  },
+  { value: 'emergency_shower', label: 'Emergency Shower', hint: 'Pancuran darurat' },
+  { value: 'emergency_lighting', label: 'Emergency Lighting', hint: 'Lampu darurat' },
+  { value: 'emergency_eyewash', label: 'Emergency Eyewash', hint: 'Pencuci mata darurat' },
 ]
 
 const APAR_JENIS_OPTIONS = [
@@ -59,6 +83,17 @@ const KODE_PLACEHOLDER = {
   p3k: 'mis. P3K-002',
 }
 
+function getKodePlaceholder(kategori) {
+  if (KODE_PLACEHOLDER[kategori]) return KODE_PLACEHOLDER[kategori]
+  const prefix = getEquipmentConfig(kategori)?.kodePrefix || 'ALAT'
+  return `mis. ${prefix}-001`
+}
+
+function getLokasiPlaceholder(kategori) {
+  if (kategori === 'hydrant') return 'mis. Line 1, Depan Loading SF'
+  return 'mis. Area Produksi, Gudang, atau Office'
+}
+
 function getStatusBadgeClass(status) {
   const lower = String(status || '').toLowerCase()
   if (lower === 'laik') {
@@ -83,7 +118,7 @@ export default function AdminPanel() {
   const [filterKategori, setFilterKategori] = useState('semua')
   const [filterStatus, setFilterStatus] = useState('semua')
 
-  // Form dinamis tambah alat (tanpa kolom spesifikasi)
+  // Form dinamis tambah alat
   const [form, setForm] = useState({
     kategori: 'apar',
     kode_alat: '',
@@ -146,8 +181,11 @@ export default function AdminPanel() {
     if (form.kategori === 'p3k') {
       return `Kotak P3K Tipe ${form.p3k_tipe}`
     }
-    return kodeClean || 'Hydrant'
+    const cfg = getEquipmentConfig(form.kategori)
+    return cfg?.defaultName || KATEGORI_LABEL[form.kategori] || kodeClean
   }, [form.kategori, form.kode_alat, form.p3k_tipe, jenisAparFinal, volumeAparFinal])
+
+  const selectedEqConfig = getEquipmentConfig(form.kategori)
 
   function handleKategoriChange(nextKategori) {
     setNotice(null)
@@ -248,7 +286,7 @@ export default function AdminPanel() {
       const { data, error } = await supabase
         .from('inspections')
         .select(
-          'tanggal_inspeksi, inspector_name, status_hasil, catatan, assets(kode_alat, kategori, nama_alat, lokasi)'
+          'tanggal_inspeksi, inspector_name, status_hasil, hasil_cek, catatan, assets(kode_alat, kategori, nama_alat, lokasi)'
         )
         .order('tanggal_inspeksi', { ascending: false })
 
@@ -269,17 +307,19 @@ export default function AdminPanel() {
     }
   }
 
-  // Hitung opsi filter + jumlah
+  // Hitung opsi filter + jumlah untuk seluruh 12 kategori
   const kategoriFilterOptions = useMemo(() => {
-    const counts = { apar: 0, hydrant: 0, p3k: 0 }
+    const counts = Object.fromEntries(ALL_KATEGORI_KEYS.map((k) => [k, 0]))
     for (const a of assets) {
-      if (a.kategori in counts) counts[a.kategori] += 1
+      counts[a.kategori] = (counts[a.kategori] || 0) + 1
     }
     return [
       { value: 'semua', label: 'Semua Alat', count: assets.length },
-      { value: 'apar', label: 'APAR', count: counts.apar },
-      { value: 'hydrant', label: 'Hydrant', count: counts.hydrant },
-      { value: 'p3k', label: 'Kotak P3K', count: counts.p3k },
+      ...ALL_KATEGORI_KEYS.map((k) => ({
+        value: k,
+        label: KATEGORI_LABEL[k] || k,
+        count: counts[k] || 0,
+      })),
     ]
   }, [assets])
 
@@ -354,26 +394,31 @@ export default function AdminPanel() {
         onSubmit={handleTambah}
         className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:hidden"
       >
-        <div className="mb-4 border-b border-slate-100 pb-4">
-          <div className="w-full sm:w-64">
+        <div className="mb-4 flex flex-wrap items-end gap-3 border-b border-slate-100 pb-4">
+          <div className="w-full sm:w-72">
             <label className={labelClass}>Jenis Alat</label>
             <CustomSelect
               value={form.kategori}
-              options={KATEGORI_OPTIONS}
+              options={ADMIN_KATEGORI_OPTIONS}
               onChange={handleKategoriChange}
               ariaLabel="Pilih jenis alat"
             />
           </div>
+          {selectedEqConfig?.frekuensi === 'semester' && (
+            <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+              Frekuensi inspeksi: {getFrekuensiLabel(form.kategori)} (2× setahun)
+            </span>
+          )}
         </div>
 
         {/* Field Dinamis Berdasarkan Jenis Alat */}
-        {form.kategori === 'apar' && (
+        {form.kategori === 'apar' ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className={labelClass}>Kode Alat</label>
               <input
                 required
-                placeholder={KODE_PLACEHOLDER.apar}
+                placeholder={getKodePlaceholder('apar')}
                 value={form.kode_alat}
                 onChange={(e) => setForm({ ...form, kode_alat: e.target.value })}
                 className={inputClass}
@@ -441,41 +486,13 @@ export default function AdminPanel() {
               />
             </div>
           </div>
-        )}
-
-        {form.kategori === 'hydrant' && (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className={labelClass}>Kode Alat</label>
-              <input
-                required
-                placeholder={KODE_PLACEHOLDER.hydrant}
-                value={form.kode_alat}
-                onChange={(e) => setForm({ ...form, kode_alat: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-
-            <div>
-              <label className={labelClass}>Lokasi Penempatan</label>
-              <input
-                required
-                placeholder="mis. Line 1, Depan Loading SF"
-                value={form.lokasi}
-                onChange={(e) => setForm({ ...form, lokasi: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-          </div>
-        )}
-
-        {form.kategori === 'p3k' && (
+        ) : form.kategori === 'p3k' ? (
           <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <label className={labelClass}>Kode Alat</label>
               <input
                 required
-                placeholder={KODE_PLACEHOLDER.p3k}
+                placeholder={getKodePlaceholder('p3k')}
                 value={form.kode_alat}
                 onChange={(e) => setForm({ ...form, kode_alat: e.target.value })}
                 className={inputClass}
@@ -497,6 +514,30 @@ export default function AdminPanel() {
               <input
                 required
                 placeholder="mis. Edu Room, Office"
+                value={form.lokasi}
+                onChange={(e) => setForm({ ...form, lokasi: e.target.value })}
+                className={inputClass}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className={labelClass}>Kode Alat</label>
+              <input
+                required
+                placeholder={getKodePlaceholder(form.kategori)}
+                value={form.kode_alat}
+                onChange={(e) => setForm({ ...form, kode_alat: e.target.value })}
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className={labelClass}>Lokasi Penempatan</label>
+              <input
+                required
+                placeholder={getLokasiPlaceholder(form.kategori)}
                 value={form.lokasi}
                 onChange={(e) => setForm({ ...form, lokasi: e.target.value })}
                 className={inputClass}
@@ -534,7 +575,7 @@ export default function AdminPanel() {
       {qrAsset && (
         <section className="mx-auto max-w-sm rounded-2xl border border-slate-300 bg-white p-6 text-center shadow-sm">
           <p className="text-xs font-semibold uppercase text-emerald-700">
-            {KATEGORI_LABEL[qrAsset.kategori]}
+            {KATEGORI_LABEL[qrAsset.kategori] || qrAsset.kategori}
           </p>
           <h2 className="text-lg font-bold text-slate-900">{qrAsset.kode_alat}</h2>
           <p className="mb-4 text-xs text-slate-500">{qrAsset.lokasi}</p>
@@ -578,7 +619,7 @@ export default function AdminPanel() {
 
       {/* Tabel Master Alat + Filter & Pencarian */}
       <section className="rounded-2xl border border-slate-200 bg-white shadow-sm print:hidden">
-        {/* Bar Pencarian & Filter (dipisah dari overflow-x-auto agar dropdown tidak terpotong) */}
+        {/* Bar Pencarian & Filter */}
         <div className="relative z-20 space-y-3 rounded-t-2xl border-b border-slate-100 px-4 py-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
@@ -607,7 +648,7 @@ export default function AdminPanel() {
                 value={filterKategori}
                 options={kategoriFilterOptions}
                 onChange={setFilterKategori}
-                className="sm:w-44"
+                className="sm:w-52"
                 ariaLabel="Filter kategori alat"
               />
               <CustomSelect
@@ -678,53 +719,61 @@ export default function AdminPanel() {
                   </td>
                 </tr>
               ) : (
-                filteredAssets.map((a) => (
-                  <tr key={a.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-semibold whitespace-nowrap">
-                      <Link to={`/alat/${a.kode_alat}`} className="text-emerald-700 hover:underline">
-                        {a.kode_alat}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {KATEGORI_LABEL[a.kategori] || a.kategori}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="text-slate-800">{a.nama_alat}</div>
-                      {a.kategori === 'apar' && a.tgl_kedaluwarsa && (
-                        <div className="text-[11px] text-slate-400">
-                          Exp: {formatTanggalID(a.tgl_kedaluwarsa)}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">{a.lokasi}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${getStatusBadgeClass(
-                          a.status
-                        )}`}
-                      >
-                        {a.status || 'Belum Diinspeksi'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setQrAsset(a)}
-                        className="mr-2 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                      >
-                        <QrCode className="h-3.5 w-3.5" /> QR
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleHapus(a)}
-                        aria-label={`Hapus ${a.kode_alat}`}
-                        className="inline-flex items-center rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                filteredAssets.map((a) => {
+                  const isSemester = getEquipmentConfig(a.kategori)?.frekuensi === 'semester'
+                  return (
+                    <tr key={a.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-semibold whitespace-nowrap">
+                        <Link to={`/alat/${a.kode_alat}`} className="text-emerald-700 hover:underline">
+                          {a.kode_alat}
+                        </Link>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div>{KATEGORI_LABEL[a.kategori] || a.kategori}</div>
+                        {isSemester && (
+                          <span className="mt-0.5 inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                            {getFrekuensiLabel(a.kategori)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-slate-800">{a.nama_alat}</div>
+                        {a.kategori === 'apar' && a.tgl_kedaluwarsa && (
+                          <div className="text-[11px] text-slate-400">
+                            Exp: {formatTanggalID(a.tgl_kedaluwarsa)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">{a.lokasi}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${getStatusBadgeClass(
+                            a.status
+                          )}`}
+                        >
+                          {a.status || 'Belum Diinspeksi'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setQrAsset(a)}
+                          className="mr-2 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                        >
+                          <QrCode className="h-3.5 w-3.5" /> QR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHapus(a)}
+                          aria-label={`Hapus ${a.kode_alat}`}
+                          className="inline-flex items-center rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

@@ -6,6 +6,15 @@ import {
   Flame,
   Droplets,
   HeartPulse,
+  DoorOpen,
+  Target,
+  Gauge,
+  Layers,
+  Beaker,
+  Ambulance,
+  ShowerHead,
+  Lightbulb,
+  Eye,
   ArrowLeft,
   Camera,
   CalendarDays,
@@ -18,22 +27,48 @@ import CameraPhotoInput from '../components/CameraPhotoInput'
 import {
   extractKodeAlat,
   KATEGORI_LABEL,
-  DEFAULT_ASPEK,
   P3K_STANDAR,
   deteksiTipeP3K,
   formatTanggalID,
+  getEquipmentConfig,
+  isNegativeAnswer,
 } from '../lib/helpers'
 
-const KATEGORI_OPTIONS = [
+const KATEGORI_CARDS = [
   { id: 'apar', title: 'APAR', desc: 'Alat Pemadam Api Ringan', icon: Flame, color: 'text-red-600 bg-red-50' },
   { id: 'hydrant', title: 'Hydrant', desc: 'Box & Jaringan Hydrant', icon: Droplets, color: 'text-blue-600 bg-blue-50' },
   { id: 'p3k', title: 'Kotak P3K', desc: 'Pertolongan Pertama', icon: HeartPulse, color: 'text-green-700 bg-green-50' },
+  { id: 'emergency_exit', title: 'Emergency Exit Doors', desc: 'Pintu Jalur Evakuasi', icon: DoorOpen, color: 'text-emerald-700 bg-emerald-50' },
+  { id: 'fire_monitor', title: 'Fire Monitor', desc: 'Hose & Monitor Pemadam', icon: Target, color: 'text-orange-600 bg-orange-50' },
+  { id: 'pump_hydrant', title: 'Pump Hydrant', desc: 'Jockey, Electric & Engine Pump', icon: Gauge, color: 'text-sky-700 bg-sky-50' },
+  {
+    id: 'secondary_containment',
+    title: 'Secondary Containment',
+    desc: 'Penampung Sekunder Limbah',
+    icon: Layers,
+    color: 'text-amber-700 bg-amber-50',
+    badge: '1×/Semester',
+  },
+  { id: 'spill_kit', title: 'Spill Kit', desc: 'Perlengkapan Tumpahan', icon: Beaker, color: 'text-teal-700 bg-teal-50' },
+  { id: 'evacuation_stretcher', title: 'Evacuation Stretcher', desc: 'Tandu Evakuasi Portabel', icon: Ambulance, color: 'text-rose-600 bg-rose-50' },
+  { id: 'emergency_shower', title: 'Emergency Shower', desc: 'Pancuran Darurat', icon: ShowerHead, color: 'text-cyan-700 bg-cyan-50' },
+  { id: 'emergency_lighting', title: 'Emergency Lighting', desc: 'Lampu Darurat', icon: Lightbulb, color: 'text-yellow-600 bg-yellow-50' },
+  { id: 'emergency_eyewash', title: 'Emergency Eyewash', desc: 'Pencuci Mata Darurat', icon: Eye, color: 'text-indigo-600 bg-indigo-50' },
 ]
 
 const FORM_TITLE = {
   apar: 'Form Pengecekan Alat Pemadam Api Ringan',
-  p3k: 'Checklist Kotak P3K',
   hydrant: 'Form Inspeksi Hydrant',
+  p3k: 'Checklist Kotak P3K',
+  emergency_exit: 'Checklist Emergency Exit Doors',
+  fire_monitor: 'Checklist Inspeksi Fire Monitor',
+  pump_hydrant: 'Checklist Inspeksi Pump Hydrant',
+  secondary_containment: 'Checklist Secondary Containment',
+  spill_kit: 'Checklist Inspeksi Spill Kit',
+  evacuation_stretcher: 'Portable Evacuation Stretcher Checklist & Maintenance',
+  emergency_shower: 'Checklist Emergency Shower',
+  emergency_lighting: 'Checklist Emergency Lighting',
+  emergency_eyewash: 'Checklist Emergency Eyewash',
 }
 
 const P3K_TIPE_OPTIONS = [
@@ -46,6 +81,7 @@ const EMPTY_ERRORS = {
   inspectorName: '',
   ttd: '',
   foto: '',
+  textFields: {},
   p3kItems: {},
   p3kExpiry: {},
 }
@@ -71,6 +107,7 @@ export default function FormInspeksi({ session }) {
   const [tglCek, setTglCek] = useState(getTodayLocal)
   const [inspectorName, setInspectorName] = useState('')
   const [hasilCek, setHasilCek] = useState({})
+  const [extraText, setExtraText] = useState({})
   const [catatan, setCatatan] = useState('')
   const [fotoFile, setFotoFile] = useState(null)
   const [ttdBlob, setTtdBlob] = useState(null)
@@ -86,6 +123,7 @@ export default function FormInspeksi({ session }) {
   function resetFormState() {
     setInspectorName('')
     setHasilCek({})
+    setExtraText({})
     setCatatan('')
     setFotoFile(null)
     setTtdBlob(null)
@@ -135,7 +173,7 @@ export default function FormInspeksi({ session }) {
     }
     if (data.kategori !== kategori) {
       setErrorMsg(
-        `QR ini milik ${KATEGORI_LABEL[data.kategori] || data.kategori} (${data.kode_alat}), bukan ${KATEGORI_LABEL[kategori]}.`
+        `QR ini milik ${KATEGORI_LABEL[data.kategori] || data.kategori} (${data.kode_alat}), bukan ${KATEGORI_LABEL[kategori] || kategori}.`
       )
       scanLock.current = false
       return
@@ -145,23 +183,36 @@ export default function FormInspeksi({ session }) {
     setTglCek(getTodayLocal())
     setAsset(data)
 
-    if (data.kategori === 'apar') {
+    const eqConfig = getEquipmentConfig(data.kategori)
+    if (eqConfig) {
       const awalCek = {}
-      ;(DEFAULT_ASPEK.apar || []).forEach((label) => {
-        awalCek[label] = 'Ya'
+      eqConfig.items.forEach((label) => {
+        awalCek[label] = eqConfig.positiveValue
       })
       setHasilCek(awalCek)
-    } else if (data.kategori === 'hydrant') {
-      const awalCek = {}
-      ;(DEFAULT_ASPEK.hydrant || []).forEach((label) => {
-        awalCek[label] = 'OK'
+
+      const awalText = {}
+      ;(eqConfig.textFields || []).forEach((field) => {
+        awalText[field.key] = ''
       })
-      setHasilCek(awalCek)
+      setExtraText(awalText)
     } else if (data.kategori === 'p3k') {
       setTipeP3k(deteksiTipeP3K(data))
     }
 
     setStep('form')
+  }
+
+  function handleExtraTextChange(key, value) {
+    setExtraText((prev) => ({ ...prev, [key]: value }))
+    if (value.trim()) {
+      setFieldErrors((prev) => {
+        if (!prev.textFields[key]) return prev
+        const nextText = { ...prev.textFields }
+        delete nextText[key]
+        return { ...prev, textFields: nextText }
+      })
+    }
   }
 
   function handleTtdChange(blob) {
@@ -207,10 +258,13 @@ export default function FormInspeksi({ session }) {
     e.preventDefault()
     if (!asset) return
 
+    const eqConfig = getEquipmentConfig(asset.kategori)
+
     const nextErrors = {
       inspectorName: '',
       ttd: '',
       foto: '',
+      textFields: {},
       p3kItems: {},
       p3kExpiry: {},
     }
@@ -219,6 +273,15 @@ export default function FormInspeksi({ session }) {
     if (!inspectorName.trim()) {
       nextErrors.inspectorName = 'Nama inspektor wajib diisi.'
       hasError = true
+    }
+
+    if (eqConfig && eqConfig.textFields?.length > 0) {
+      eqConfig.textFields.forEach((field) => {
+        if (field.required && !(extraText[field.key] || '').trim()) {
+          nextErrors.textFields[field.key] = 'Isian ini wajib dilengkapi.'
+          hasError = true
+        }
+      })
     }
 
     if (asset.kategori === 'p3k') {
@@ -249,9 +312,11 @@ export default function FormInspeksi({ session }) {
     if (hasError) {
       setFieldErrors(nextErrors)
       const detailParts = []
+      const textKosong = Object.keys(nextErrors.textFields).length
       const jumlahKosong = Object.keys(nextErrors.p3kItems).length
       const expiryKosong = Object.keys(nextErrors.p3kExpiry).length
       if (nextErrors.inspectorName) detailParts.push('nama inspektor')
+      if (textKosong > 0) detailParts.push(`${textKosong} isian bahan/keterangan wajib`)
       if (jumlahKosong > 0) detailParts.push(`${jumlahKosong} jumlah item P3K`)
       if (expiryKosong > 0) detailParts.push(`${expiryKosong} tanggal kedaluwarsa cairan`)
       if (nextErrors.ttd) detailParts.push('tanda tangan')
@@ -300,14 +365,29 @@ export default function FormInspeksi({ session }) {
       let statusHasil = 'Laik'
       let payloadHasilCek = {}
 
-      if (asset.kategori === 'apar') {
-        const adaTemuan = Object.values(hasilCek).includes('Tidak')
+      if (eqConfig) {
+        const adaTemuan = Object.values(hasilCek).some(
+          (val) => val === eqConfig.negativeValue || isNegativeAnswer(val)
+        )
+        const isianTambahan = {}
+        ;(eqConfig.textFields || []).forEach((field) => {
+          const val = (extraText[field.key] || '').trim()
+          if (val) {
+            isianTambahan[field.key] = {
+              label: field.label,
+              value: val,
+            }
+          }
+        })
+
         statusHasil = adaTemuan ? 'Perlu Perbaikan' : 'Laik'
         payloadHasilCek = {
-          _jenis: 'apar',
+          _jenis: asset.kategori,
           tanggal_pengecekan: tglCek,
+          frekuensi: eqConfig.frekuensi,
           tanda_tangan_url: ttdUrl,
           items: { ...hasilCek },
+          ...(Object.keys(isianTambahan).length > 0 ? { isian_tambahan: isianTambahan } : {}),
         }
       } else if (asset.kategori === 'p3k') {
         const itemsPayload = {}
@@ -335,15 +415,6 @@ export default function FormInspeksi({ session }) {
           tanda_tangan_url: ttdUrl,
           items: itemsPayload,
           kadaluarsa: kadaluarsaPayload,
-        }
-      } else {
-        const adaTemuan = Object.values(hasilCek).includes('Tidak OK')
-        statusHasil = adaTemuan ? 'Perlu Perbaikan' : 'Laik'
-        payloadHasilCek = {
-          _jenis: 'hydrant',
-          tanggal_pengecekan: tglCek,
-          tanda_tangan_url: ttdUrl,
-          items: { ...hasilCek },
         }
       }
 
@@ -378,6 +449,9 @@ export default function FormInspeksi({ session }) {
   const masterKadaluarsa =
     asset?.tanggal_kadaluarsa || asset?.tanggal_kedaluwarsa || asset?.tgl_kadaluarsa || null
 
+  const selectedConfig = kategori ? getEquipmentConfig(kategori) : null
+  const currentConfig = asset ? getEquipmentConfig(asset.kategori) : null
+
   const p3kFilledCount =
     asset?.kategori === 'p3k'
       ? P3K_STANDAR.filter((item) => {
@@ -388,7 +462,7 @@ export default function FormInspeksi({ session }) {
       : 0
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-8">
+    <main className={`mx-auto px-4 py-8 ${step === 'pilih' ? 'max-w-4xl' : 'max-w-2xl'}`}>
       {step === 'pilih' && (
         <section>
           <h1 className="text-2xl font-bold text-slate-900">Form Inspeksi Alat K3</h1>
@@ -396,20 +470,29 @@ export default function FormInspeksi({ session }) {
             Pilih jenis alat terlebih dahulu untuk membuka kamera pemindai QR Code.
           </p>
 
-          <div className="mt-6 grid gap-4 sm:grid-cols-3">
-            {KATEGORI_OPTIONS.map((item) => {
+          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {KATEGORI_CARDS.map((item) => {
               const Icon = item.icon
               return (
                 <button
                   key={item.id}
                   onClick={() => pilihKategori(item.id)}
-                  className="flex flex-col items-start rounded-2xl border border-green-100 bg-white p-5 text-left shadow-sm transition hover:border-green-600 hover:shadow-md"
+                  className="flex flex-col items-start rounded-2xl border border-green-100 bg-white p-4 text-left shadow-sm transition hover:border-green-600 hover:shadow-md"
                 >
-                  <span className={`rounded-xl p-3 ${item.color}`}>
-                    <Icon className="h-6 w-6" />
-                  </span>
-                  <h2 className="mt-4 text-lg font-semibold text-slate-900">{item.title}</h2>
-                  <p className="mt-1 text-xs text-slate-500">{item.desc}</p>
+                  <div className="flex w-full items-start justify-between gap-2">
+                    <span className={`rounded-xl p-2.5 ${item.color}`}>
+                      <Icon className="h-5 w-5" />
+                    </span>
+                    {item.badge && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="mt-3 text-sm font-semibold leading-snug text-slate-900 sm:text-base">
+                    {item.title}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">{item.desc}</p>
                 </button>
               )
             })}
@@ -432,11 +515,16 @@ export default function FormInspeksi({ session }) {
           </button>
 
           <div className="rounded-2xl border border-green-100 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center gap-2">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
               <Camera className="h-5 w-5 text-green-700" />
               <h1 className="text-lg font-bold text-slate-900">
-                Scan QR {KATEGORI_LABEL[kategori]}
+                Scan QR {KATEGORI_LABEL[kategori] || kategori}
               </h1>
+              {selectedConfig?.frekuensi === 'semester' && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  {selectedConfig.frekuensiLabel}
+                </span>
+              )}
             </div>
 
             {errorMsg && (
@@ -470,7 +558,7 @@ export default function FormInspeksi({ session }) {
                 type="text"
                 value={manualKode}
                 onChange={(e) => setManualKode(e.target.value)}
-                placeholder="Atau ketik kode alat (mis. APAR-001)"
+                placeholder={`Atau ketik kode alat (mis. ${selectedConfig?.kodePrefix || 'P3K'}-001)`}
                 className="min-h-11 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
               />
               <button
@@ -537,9 +625,16 @@ export default function FormInspeksi({ session }) {
                 </div>
               ) : (
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold uppercase text-green-700">
-                    {KATEGORI_LABEL[asset.kategori]} • {asset.kode_alat}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-semibold uppercase text-green-700">
+                      {KATEGORI_LABEL[asset.kategori] || asset.kategori} • {asset.kode_alat}
+                    </p>
+                    {currentConfig?.frekuensi === 'semester' && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                        {currentConfig.frekuensiLabel}
+                      </span>
+                    )}
+                  </div>
                   <h2 className="text-lg font-bold text-slate-900">{asset.nama_alat}</h2>
                   <p className="text-sm text-slate-600">{asset.lokasi || '-'}</p>
                 </div>
@@ -607,71 +702,92 @@ export default function FormInspeksi({ session }) {
               )}
             </div>
 
-            {/* Checklist APAR (Ya / Tidak) */}
-            {asset.kategori === 'apar' && (
+            {/* Checklist Dinamis (APAR, Hydrant, dan 9 Alat Baru) */}
+            {currentConfig && (
               <div className="space-y-3">
-                <p className="text-sm font-semibold text-slate-800">Daftar Pemeriksaan APAR</p>
-                {Object.keys(hasilCek).map((label) => (
-                  <div
-                    key={label}
-                    className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center"
-                  >
-                    <span className="text-sm text-slate-800">{label}</span>
-                    <div className="flex shrink-0 gap-2">
-                      {['Ya', 'Tidak'].map((opsi) => (
-                        <button
-                          type="button"
-                          key={opsi}
-                          onClick={() => setHasilCek((prev) => ({ ...prev, [label]: opsi }))}
-                          className={`min-h-11 min-w-[72px] rounded-lg px-4 py-2 text-xs font-semibold transition ${
-                            hasilCek[label] === opsi
-                              ? opsi === 'Ya'
-                                ? 'bg-green-600 text-white shadow-sm'
-                                : 'bg-red-600 text-white shadow-sm'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {opsi}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                <p className="text-sm font-semibold text-slate-800">
+                  Daftar Pemeriksaan {currentConfig.label}
+                </p>
 
-            {/* Checklist Hydrant (OK / Tidak OK / N/A) */}
-            {asset.kategori === 'hydrant' && (
-              <div className="space-y-3">
-                <p className="text-sm font-semibold text-slate-800">Daftar Pemeriksaan Hydrant</p>
-                {Object.keys(hasilCek).map((label) => (
+                {currentConfig.items.map((label, idx) => (
                   <div
                     key={label}
-                    className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center"
+                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center"
                   >
-                    <span className="text-sm text-slate-800">{label}</span>
-                    <div className="flex shrink-0 gap-1.5">
-                      {['OK', 'Tidak OK', 'N/A'].map((opsi) => (
-                        <button
-                          type="button"
-                          key={opsi}
-                          onClick={() => setHasilCek((prev) => ({ ...prev, [label]: opsi }))}
-                          className={`min-h-11 rounded-lg px-3 py-2 text-xs font-semibold transition ${
-                            hasilCek[label] === opsi
-                              ? opsi === 'OK'
-                                ? 'bg-green-600 text-white shadow-sm'
-                                : opsi === 'Tidak OK'
-                                  ? 'bg-red-600 text-white shadow-sm'
-                                  : 'bg-slate-600 text-white shadow-sm'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {opsi}
-                        </button>
-                      ))}
+                    <span className="text-sm text-slate-800">
+                      <span className="mr-1.5 font-semibold text-slate-500">{idx + 1}.</span>
+                      {label}
+                    </span>
+                    <div className="flex shrink-0 gap-2">
+                      {currentConfig.options.map((opsi) => {
+                        const isSelected = hasilCek[label] === opsi
+                        const isPositive = opsi === currentConfig.positiveValue
+                        return (
+                          <button
+                            type="button"
+                            key={opsi}
+                            onClick={() => setHasilCek((prev) => ({ ...prev, [label]: opsi }))}
+                            className={`min-h-11 min-w-[82px] whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                              isSelected
+                                ? isPositive
+                                  ? 'bg-green-600 text-white shadow-sm'
+                                  : 'bg-red-600 text-white shadow-sm'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {opsi}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 ))}
+
+                {/* Isian Teks Tambahan (contoh: Spill Kit poin 10) */}
+                {(currentConfig.textFields || []).map((field, tIdx) => {
+                  const fieldErr = fieldErrors.textFields[field.key]
+                  return (
+                    <div
+                      key={field.key}
+                      className={`space-y-2 rounded-xl border p-3 ${
+                        fieldErr ? 'border-red-300 bg-red-50/30' : 'border-slate-200'
+                      }`}
+                    >
+                      <div>
+                        <label
+                          htmlFor={`extra-${field.key}`}
+                          className="block text-sm font-medium text-slate-800"
+                        >
+                          <span className="mr-1.5 font-semibold text-slate-500">
+                            {currentConfig.items.length + tIdx + 1}.
+                          </span>
+                          {field.label}
+                          {field.required && <span className="ml-1 text-red-600">*</span>}
+                        </label>
+                        {field.helperText && (
+                          <p className="mt-0.5 text-xs italic text-slate-500">
+                            {field.helperText}
+                          </p>
+                        )}
+                      </div>
+                      <input
+                        id={`extra-${field.key}`}
+                        type="text"
+                        value={extraText[field.key] || ''}
+                        onChange={(e) => handleExtraTextChange(field.key, e.target.value)}
+                        placeholder={field.placeholder || ''}
+                        className={`min-h-11 w-full rounded-lg border bg-white px-3 py-2 text-sm focus:outline-none ${
+                          fieldErr
+                            ? 'border-red-500 focus:border-red-600'
+                            : 'border-slate-300 focus:border-green-600'
+                        }`}
+                      />
+                      {fieldErr && (
+                        <p className="text-xs font-medium text-red-600">{fieldErr}</p>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
 
@@ -789,16 +905,16 @@ export default function FormInspeksi({ session }) {
               </div>
             )}
 
-            {/* Keterangan */}
+            {/* Keterangan / Finding/Remark */}
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700">
-                Keterangan (Opsional)
+                {currentConfig?.noteLabel || 'Keterangan (Opsional)'}
               </label>
               <textarea
                 rows={3}
                 value={catatan}
                 onChange={(e) => setCatatan(e.target.value)}
-                placeholder="Tulis detail temuan jika ada..."
+                placeholder={currentConfig?.notePlaceholder || 'Tulis detail temuan jika ada...'}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
               />
             </div>

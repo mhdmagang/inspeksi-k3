@@ -2,7 +2,14 @@ import { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { CalendarDays, ChevronDown, ChevronUp, ClipboardList } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { KATEGORI_LABEL, formatTanggalID } from '../lib/helpers'
+import {
+  KATEGORI_LABEL,
+  formatTanggalID,
+  getEquipmentConfig,
+  isNegativeAnswer,
+} from '../lib/helpers'
+
+const POSITIVE_BADGE_VALUES = new Set(['Ya', 'OK', 'Sesuai', 'Good'])
 
 function getTodayLocal() {
   const now = new Date()
@@ -13,8 +20,8 @@ function getTodayLocal() {
 }
 
 function getBadgeAspek(nilai) {
-  if (nilai === 'Ya' || nilai === 'OK') return 'bg-green-100 text-green-700'
-  if (nilai === 'Tidak' || nilai === 'Tidak OK') return 'bg-red-100 text-red-700'
+  if (POSITIVE_BADGE_VALUES.has(nilai)) return 'bg-green-100 text-green-700'
+  if (isNegativeAnswer(nilai)) return 'bg-red-100 text-red-700'
   return 'bg-slate-200 text-slate-700'
 }
 
@@ -72,6 +79,9 @@ export default function DetailAlat() {
     )
   }
 
+  const eqConfig = getEquipmentConfig(asset.kategori)
+  const noteLabel = (eqConfig?.noteLabel || 'Keterangan').replace(/\s*\(opsional\)/i, '')
+
   const badgeStatus = (s) =>
     s === 'Laik' ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'
 
@@ -80,9 +90,16 @@ export default function DetailAlat() {
       <div className="rounded-2xl border border-green-100 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-green-700">
-              {KATEGORI_LABEL[asset.kategori]} • {asset.kode_alat}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-green-700">
+                {KATEGORI_LABEL[asset.kategori] || asset.kategori} • {asset.kode_alat}
+              </p>
+              {eqConfig?.frekuensi === 'semester' && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  {eqConfig.frekuensiLabel}
+                </span>
+              )}
+            </div>
             <h1 className="mt-1 text-2xl font-bold text-slate-900">{asset.nama_alat}</h1>
             <p className="mt-1 text-sm text-slate-600">Lokasi: {asset.lokasi}</p>
             {asset.spesifikasi && (
@@ -134,11 +151,16 @@ export default function DetailAlat() {
                 })
 
             const checklistEntries =
-              jenis === 'apar' || jenis === 'hydrant'
+              jenis && jenis !== 'p3k'
                 ? Object.entries(hasil.items || {})
                 : !jenis
                   ? Object.entries(hasil)
                   : []
+
+            const isianTambahanEntries =
+              hasil.isian_tambahan && typeof hasil.isian_tambahan === 'object'
+                ? Object.entries(hasil.isian_tambahan)
+                : []
 
             const p3kEntries = jenis === 'p3k' ? Object.entries(hasil.items || {}) : []
             const p3kExpiryEntries = jenis === 'p3k' ? Object.entries(hasil.kadaluarsa || {}) : []
@@ -276,7 +298,7 @@ export default function DetailAlat() {
                       </div>
                     )}
 
-                    {/* Tampilan APAR, Hydrant, dan data riwayat lama */}
+                    {/* Tampilan APAR, Hydrant, 9 alat baru, dan data riwayat lama */}
                     {checklistEntries.length > 0 && (
                       <div className="space-y-1.5">
                         {checklistEntries.map(([label, nilai]) => {
@@ -298,9 +320,27 @@ export default function DetailAlat() {
                       </div>
                     )}
 
+                    {/* Isian teks tambahan (contoh: jenis bahan Spill Kit) */}
+                    {isianTambahanEntries.length > 0 && (
+                      <div className="space-y-1.5">
+                        {isianTambahanEntries.map(([key, info]) => {
+                          const label = typeof info === 'object' && info !== null ? info.label : key
+                          const val = typeof info === 'object' && info !== null ? info.value : info
+                          return (
+                            <div key={key} className="rounded-lg bg-white px-3 py-2 text-sm">
+                              <p className="text-xs font-medium text-slate-500">{label}</p>
+                              <p className="mt-0.5 font-semibold text-slate-800">
+                                {String(val || '-')}
+                              </p>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+
                     {item.catatan && (
                       <p className="text-sm text-slate-700">
-                        <span className="font-semibold">Keterangan:</span> {item.catatan}
+                        <span className="font-semibold">{noteLabel}:</span> {item.catatan}
                       </p>
                     )}
 
