@@ -1,3 +1,4 @@
+import InspectionCompliancePanel from '../components/InspectionCompliancePanel'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -916,6 +917,7 @@ export default function Dashboard() {
       {/* 5 Kartu KPI (Statis — tidak bisa diklik) */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {/* KPI 1: Total Aset */}
+        <InspectionCompliancePanel assets={assets} inspections={enrichedInspections} />
         <div className="card-enter col-span-2 flex flex-col justify-between rounded-2xl bg-gradient-to-br from-green-800 to-green-700 p-4 text-white shadow-sm sm:col-span-1">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-green-100">
