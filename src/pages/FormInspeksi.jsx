@@ -515,7 +515,7 @@ export default function FormInspeksi({ session }) {
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Form Inspeksi Alat K3</h1>
             <p className="mt-1 text-sm text-slate-600">
-              Scan langsung stiker QR alat di bawah ini, atau pilih jenis alat secara manual.
+              Pilih kartu Riwayat Inspeksi untuk scan QR riwayat alat, atau pilih jenis alat di bawah untuk mulai inspeksi.
             </p>
           </div>
 
@@ -527,7 +527,7 @@ export default function FormInspeksi({ session }) {
 
           <div>
             <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Atau Pilih Jenis Alat
+              Mulai Inspeksi Berdasarkan Jenis Alat
             </p>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {KATEGORI_CARDS.map((item) => {

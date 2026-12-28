@@ -1,12 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Scanner } from '@yudiel/react-qr-scanner'
 import {
   AlertCircle,
   Camera,
-  CheckCircle2,
-  ClipboardCheck,
-  ExternalLink,
   History,
   Keyboard,
   Loader2,
@@ -42,32 +38,28 @@ function formatCameraErrorMessage(err) {
 
 export default function QrScannerModal({
   isOpen,
-  initialTab = 'camera',
   assets = [],
   onClose,
-  onInspectAsset,
   onViewHistory,
 }) {
-  const [tab, setTab] = useState(initialTab) // 'camera' | 'manual'
+  const [tab, setTab] = useState('camera') // 'camera' | 'manual'
   const [paused, setPaused] = useState(false)
   const [lookingUp, setLookingUp] = useState(false)
   const [cameraError, setCameraError] = useState('')
   const [scanError, setScanError] = useState('')
-  const [matchedAsset, setMatchedAsset] = useState(null)
   const [lastRaw, setLastRaw] = useState('')
   const [manualQuery, setManualQuery] = useState('')
 
   useEffect(() => {
     if (!isOpen) return
-    setTab(initialTab)
+    setTab('camera')
     setPaused(false)
     setLookingUp(false)
     setCameraError('')
     setScanError('')
-    setMatchedAsset(null)
     setLastRaw('')
     setManualQuery('')
-  }, [isOpen, initialTab])
+  }, [isOpen])
 
   const manualMatches = useMemo(() => {
     const q = manualQuery.trim().toLowerCase()
@@ -94,7 +86,6 @@ export default function QrScannerModal({
 
     setPaused(true)
     setScanError('')
-    setMatchedAsset(null)
     setLastRaw(trimmed)
     setLookingUp(true)
 
@@ -118,7 +109,11 @@ export default function QrScannerModal({
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         navigator.vibrate(60)
       }
-      setMatchedAsset(found)
+
+      onClose()
+      if (typeof onViewHistory === 'function') {
+        onViewHistory(found)
+      }
     } catch (err) {
       setScanError(err?.message || 'Gagal memproses hasil scan QR.')
     } finally {
@@ -139,7 +134,6 @@ export default function QrScannerModal({
   }
 
   function handleResetScan() {
-    setMatchedAsset(null)
     setScanError('')
     setCameraError('')
     setLastRaw('')
@@ -158,9 +152,9 @@ export default function QrScannerModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Scan QR Alat K3</h2>
+            <h2 className="text-base font-bold text-slate-900">Scan QR Riwayat Inspeksi</h2>
             <p className="text-[11px] text-slate-500">
-              Langsung pilih untuk isi inspeksi atau lihat riwayat
+              Arahkan kamera ke stiker QR alat untuk langsung melihat riwayatnya
             </p>
           </div>
           <button
@@ -210,73 +204,8 @@ export default function QrScannerModal({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-          {/* Kartu Alat Ditemukan */}
-          {matchedAsset ? (
-            <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
-              <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-700">
-                    Alat Terdeteksi
-                  </p>
-                  <p className="text-lg font-bold text-slate-900">{matchedAsset.kode_alat}</p>
-                  <p className="text-xs font-medium text-slate-700">
-                    {KATEGORI_LABEL[matchedAsset.kategori] || matchedAsset.kategori} •{' '}
-                    {matchedAsset.nama_alat || '-'}
-                  </p>
-                  <p className="text-xs text-slate-500">Lokasi: {matchedAsset.lokasi || '-'}</p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {typeof onInspectAsset === 'function' ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onInspectAsset(matchedAsset)
-                      onClose()
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800"
-                  >
-                    <ClipboardCheck className="h-4 w-4" />
-                    <span>Isi Inspeksi</span>
-                  </button>
-                ) : (
-                  <Link
-                    to={`/alat/${encodeURIComponent(matchedAsset.kode_alat)}`}
-                    onClick={onClose}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                    <span>Buka Halaman Alat</span>
-                  </Link>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose()
-                    if (typeof onViewHistory === 'function') onViewHistory(matchedAsset)
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
-                >
-                  <History className="h-4 w-4" />
-                  <span>Lihat Riwayat</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleResetScan}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold text-slate-500 transition hover:text-slate-800"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Scan alat lain</span>
-              </button>
-            </div>
-          ) : tab === 'camera' ? (
+          {tab === 'camera' ? (
             <>
-              {/* Area Kamera */}
               <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-950">
                 {!cameraError ? (
                   <Scanner
@@ -316,17 +245,16 @@ export default function QrScannerModal({
                 {lookingUp && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/75 text-white">
                     <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-                    <span className="text-xs font-semibold">Mencari data alat...</span>
+                    <span className="text-xs font-semibold">Membuka riwayat alat...</span>
                   </div>
                 )}
               </div>
 
               <p className="text-center text-[11px] text-slate-500">
-                Arahkan kamera ke stiker QR alat K3. Gunakan ikon senter bila area redup.
+                Riwayat inspeksi akan terbuka otomatis setelah QR terbaca. Gunakan ikon senter bila area redup.
               </p>
             </>
           ) : (
-            /* Tab Input Kode Manual */
             <div className="space-y-3">
               <form onSubmit={handleManualSubmit} className="flex gap-2">
                 <div className="relative flex-1">
@@ -347,7 +275,7 @@ export default function QrScannerModal({
                   disabled={lookingUp || !manualQuery.trim()}
                   className="inline-flex shrink-0 items-center justify-center rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-50"
                 >
-                  {lookingUp ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Cari'}
+                  {lookingUp ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Lihat'}
                 </button>
               </form>
 
@@ -358,9 +286,14 @@ export default function QrScannerModal({
                   </p>
                   <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
                     {manualMatches.map((asset) => (
-                      <div
+                      <button
                         key={asset.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-emerald-50/40"
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          if (typeof onViewHistory === 'function') onViewHistory(asset)
+                        }}
+                        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-emerald-50/60"
                       >
                         <div className="min-w-0">
                           <p className="truncate text-xs font-bold text-slate-900">
@@ -371,40 +304,11 @@ export default function QrScannerModal({
                             {asset.lokasi || '-'}
                           </p>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose()
-                              if (typeof onViewHistory === 'function') onViewHistory(asset)
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
-                          >
-                            <History className="h-3 w-3" />
-                            <span>Riwayat</span>
-                          </button>
-                          {typeof onInspectAsset === 'function' ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onInspectAsset(asset)
-                                onClose()
-                              }}
-                              className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                            >
-                              Pilih
-                            </button>
-                          ) : (
-                            <Link
-                              to={`/alat/${encodeURIComponent(asset.kode_alat)}`}
-                              onClick={onClose}
-                              className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                            >
-                              Buka
-                            </Link>
-                          )}
-                        </div>
-                      </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200">
+                          <History className="h-3 w-3" />
+                          <span>Riwayat</span>
+                        </span>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -412,8 +316,7 @@ export default function QrScannerModal({
             </div>
           )}
 
-          {/* Pesan Error Scan / Lookup */}
-          {scanError && !matchedAsset && (
+          {scanError && (
             <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-700">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
