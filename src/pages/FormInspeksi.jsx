@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { Scanner } from '@yudiel/react-qr-scanner'
 import imageCompression from 'browser-image-compression'
@@ -20,12 +20,15 @@ import {
   CalendarDays,
   CheckCircle2,
   AlertTriangle,
+  History,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import SignaturePad from '../components/SignaturePad'
 import CameraPhotoInput from '../components/CameraPhotoInput'
+import FormQrBar from '../components/FormQrBar'
+import QrHistoryModal from '../components/QrHistoryModal'
+import { extractAssetCodeFromQr, findAssetByCode } from '../lib/qrParse'
 import {
-  extractKodeAlat,
   KATEGORI_LABEL,
   P3K_STANDAR,
   deteksiTipeP3K,
@@ -96,9 +99,12 @@ function getTodayLocal() {
 
 export default function FormInspeksi({ session }) {
   const [step, setStep] = useState('pilih') // 'pilih' | 'scan' | 'form' | 'sukses'
+  const [formOrigin, setFormOrigin] = useState('scan') // 'pilih' | 'scan'
   const [kategori, setKategori] = useState('')
   const [manualKode, setManualKode] = useState('')
+  const [assets, setAssets] = useState([])
   const [asset, setAsset] = useState(null)
+  const [historyAsset, setHistoryAsset] = useState(null)
   const [errorMsg, setErrorMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const scanLock = useRef(false)
@@ -120,6 +126,33 @@ export default function FormInspeksi({ session }) {
   const [p3kJumlah, setP3kJumlah] = useState({})
   const [p3kExpiry, setP3kExpiry] = useState({})
 
+  const loadAssets = useCallback(async () => {
+    const { data, error } = await supabase
+      .from('assets')
+      .select('*')
+      .order('kode_alat', { ascending: true })
+    if (!error && Array.isArray(data)) {
+      setAssets(data)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    async function initAssets() {
+      const { data, error } = await supabase
+        .from('assets')
+        .select('*')
+        .order('kode_alat', { ascending: true })
+      if (active && !error && Array.isArray(data)) {
+        setAssets(data)
+      }
+    }
+    initAssets()
+    return () => {
+      active = false
+    }
+  }, [])
+
   function resetFormState() {
     setInspectorName('')
     setHasilCek({})
@@ -135,53 +168,12 @@ export default function FormInspeksi({ session }) {
     setFormResetKey((prev) => prev + 1)
   }
 
-  function pilihKategori(kat) {
-    setKategori(kat)
-    setManualKode('')
-    setAsset(null)
+  function openFormForAsset(data, origin = 'scan') {
     resetFormState()
-    scanLock.current = false
-    setStep('scan')
-  }
-
-  async function cariAlat(rawValue) {
-    if (scanLock.current) return
-    const kode = extractKodeAlat(rawValue)
-    if (!kode) return
-
-    scanLock.current = true
-    setBusy(true)
-    setErrorMsg('')
-
-    const { data, error } = await supabase
-      .from('assets')
-      .select('*')
-      .eq('kode_alat', kode)
-      .maybeSingle()
-
-    setBusy(false)
-
-    if (error) {
-      setErrorMsg(`Gagal mengambil data: ${error.message}`)
-      scanLock.current = false
-      return
-    }
-    if (!data) {
-      setErrorMsg(`Kode alat "${kode}" tidak ditemukan di database.`)
-      scanLock.current = false
-      return
-    }
-    if (data.kategori !== kategori) {
-      setErrorMsg(
-        `QR ini milik ${KATEGORI_LABEL[data.kategori] || data.kategori} (${data.kode_alat}), bukan ${KATEGORI_LABEL[kategori] || kategori}.`
-      )
-      scanLock.current = false
-      return
-    }
-
-    resetFormState()
+    setKategori(data.kategori)
     setTglCek(getTodayLocal())
     setAsset(data)
+    setFormOrigin(origin)
 
     const eqConfig = getEquipmentConfig(data.kategori)
     if (eqConfig) {
@@ -200,7 +192,61 @@ export default function FormInspeksi({ session }) {
       setTipeP3k(deteksiTipeP3K(data))
     }
 
+    scanLock.current = false
     setStep('form')
+  }
+
+  function handleQuickSelectAsset(selected) {
+    openFormForAsset(selected, 'pilih')
+  }
+
+  function pilihKategori(kat) {
+    setKategori(kat)
+    setManualKode('')
+    setAsset(null)
+    resetFormState()
+    scanLock.current = false
+    setStep('scan')
+  }
+
+  async function cariAlat(rawValue) {
+    if (scanLock.current) return
+    const { code, isExternalUrl } = extractAssetCodeFromQr(rawValue)
+    if (!code) {
+      if (isExternalUrl) {
+        setErrorMsg(
+          'QR ini mengarah ke URL di luar format alat K3. Pastikan QR berasal dari stiker aplikasi ini.'
+        )
+      }
+      return
+    }
+
+    scanLock.current = true
+    setBusy(true)
+    setErrorMsg('')
+
+    try {
+      const data = await findAssetByCode(code, assets)
+      if (!data) {
+        setErrorMsg(`Kode alat "${code}" tidak ditemukan di database.`)
+        scanLock.current = false
+        return
+      }
+      if (data.kategori !== kategori) {
+        setErrorMsg(
+          `QR ini milik ${KATEGORI_LABEL[data.kategori] || data.kategori} (${data.kode_alat}), bukan ${KATEGORI_LABEL[kategori] || kategori}.`
+        )
+        scanLock.current = false
+        return
+      }
+
+      openFormForAsset(data, 'scan')
+    } catch (err) {
+      setErrorMsg(err?.message || 'Gagal mengambil data alat.')
+      scanLock.current = false
+    } finally {
+      setBusy(false)
+    }
   }
 
   function handleExtraTextChange(key, value) {
@@ -435,6 +481,7 @@ export default function FormInspeksi({ session }) {
         await supabase.from('assets').update({ status: statusHasil }).eq('id', asset.id)
       }
 
+      loadAssets()
       setLastKode(asset.kode_alat)
       resetFormState()
       setAsset(null)
@@ -464,38 +511,51 @@ export default function FormInspeksi({ session }) {
   return (
     <main className={`mx-auto px-4 py-8 ${step === 'pilih' ? 'max-w-4xl' : 'max-w-2xl'}`}>
       {step === 'pilih' && (
-        <section>
-          <h1 className="text-2xl font-bold text-slate-900">Form Inspeksi Alat K3</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Pilih jenis alat terlebih dahulu untuk membuka kamera pemindai QR Code.
-          </p>
+        <section className="space-y-6">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Form Inspeksi Alat K3</h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Scan langsung stiker QR alat di bawah ini, atau pilih jenis alat secara manual.
+            </p>
+          </div>
 
-          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {KATEGORI_CARDS.map((item) => {
-              const Icon = item.icon
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => pilihKategori(item.id)}
-                  className="flex flex-col items-start rounded-2xl border border-green-100 bg-white p-4 text-left shadow-sm transition hover:border-green-600 hover:shadow-md"
-                >
-                  <div className="flex w-full items-start justify-between gap-2">
-                    <span className={`rounded-xl p-2.5 ${item.color}`}>
-                      <Icon className="h-5 w-5" />
-                    </span>
-                    {item.badge && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                        {item.badge}
+          <FormQrBar
+            assets={assets}
+            currentAsset={null}
+            onSelectAsset={handleQuickSelectAsset}
+          />
+
+          <div>
+            <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Atau Pilih Jenis Alat
+            </p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {KATEGORI_CARDS.map((item) => {
+                const Icon = item.icon
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => pilihKategori(item.id)}
+                    className="flex flex-col items-start rounded-2xl border border-green-100 bg-white p-4 text-left shadow-sm transition hover:border-green-600 hover:shadow-md"
+                  >
+                    <div className="flex w-full items-start justify-between gap-2">
+                      <span className={`rounded-xl p-2.5 ${item.color}`}>
+                        <Icon className="h-5 w-5" />
                       </span>
-                    )}
-                  </div>
-                  <h2 className="mt-3 text-sm font-semibold leading-snug text-slate-900 sm:text-base">
-                    {item.title}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">{item.desc}</p>
-                </button>
-              )
-            })}
+                      {item.badge && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="mt-3 text-sm font-semibold leading-snug text-slate-900 sm:text-base">
+                      {item.title}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">{item.desc}</p>
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </section>
       )}
@@ -542,6 +602,9 @@ export default function FormInspeksi({ session }) {
                   }
                 }}
                 onError={(err) => setErrorMsg(`Kamera bermasalah: ${err?.message || err}`)}
+                formats={['qr_code']}
+                paused={busy}
+                sound={false}
                 constraints={{ facingMode: 'environment' }}
                 components={{ torch: true, zoom: true, finder: true }}
               />
@@ -575,20 +638,33 @@ export default function FormInspeksi({ session }) {
 
       {step === 'form' && asset && (
         <section className="space-y-4">
-          <button
-            onClick={() => {
-              scanLock.current = false
-              resetFormState()
-              setAsset(null)
-              setStep('scan')
-            }}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-green-800 hover:text-green-950"
-          >
-            <ArrowLeft className="h-4 w-4" /> Scan Ulang
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              onClick={() => {
+                scanLock.current = false
+                resetFormState()
+                setAsset(null)
+                setStep(formOrigin === 'pilih' ? 'pilih' : 'scan')
+              }}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-green-800 hover:text-green-950"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              {formOrigin === 'pilih' ? 'Kembali ke Menu Form' : 'Scan Ulang'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHistoryAsset(asset)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow-xs transition hover:bg-emerald-50"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Riwayat Alat</span>
+            </button>
+          </div>
 
           <h1 className="text-xl font-bold text-green-900 sm:text-2xl">
-            {FORM_TITLE[asset.kategori] || `Form Inspeksi ${KATEGORI_LABEL[asset.kategori] || asset.kategori}`}
+            {FORM_TITLE[asset.kategori] ||
+              `Form Inspeksi ${KATEGORI_LABEL[asset.kategori] || asset.kategori}`}
           </h1>
 
           <form
@@ -989,6 +1065,18 @@ export default function FormInspeksi({ session }) {
           </div>
         </section>
       )}
+
+      {/* Modal Riwayat Alat (dipakai saat menekan tombol Riwayat Alat di dalam form) */}
+      <QrHistoryModal
+        isOpen={Boolean(historyAsset)}
+        asset={historyAsset}
+        onClose={() => setHistoryAsset(null)}
+        onInspectAsset={
+          step === 'form' && historyAsset?.id === asset?.id
+            ? undefined
+            : handleQuickSelectAsset
+        }
+      />
     </main>
   )
 }
