@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Plus,
   QrCode,
+  Pencil,
   Trash2,
   Download,
   Printer,
@@ -15,6 +16,7 @@ import {
   CalendarClock,
   SlidersHorizontal,
   RefreshCw,
+  AlertTriangle,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { formatTanggalID } from '../lib/helpers'
@@ -113,6 +115,19 @@ const KODE_PLACEHOLDER = {
   p3k: 'mis. P3K-002',
 }
 
+const EMPTY_EDIT_FORM = {
+  kategori: 'apar',
+  kode_alat: '',
+  nama_alat: '',
+  lokasi: '',
+  apar_jenis: 'CO2',
+  apar_jenis_custom: '',
+  apar_volume: '5 kg',
+  apar_volume_custom: '',
+  tgl_kedaluwarsa: '',
+  p3k_tipe: 'A',
+}
+
 function getLokasiPlaceholder(kategori) {
   if (kategori === 'hydrant') return 'mis. Line 1, Depan Loading SF'
   return 'mis. Area Produksi, Gudang, atau Office'
@@ -132,6 +147,81 @@ function getStatusBadgeClass(status) {
   return 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200'
 }
 
+function parseAparNamaAlat(rawNama) {
+  const trimmed = String(rawNama || '').trim()
+  if (!trimmed) {
+    return {
+      apar_jenis: 'CO2',
+      apar_jenis_custom: '',
+      apar_volume: '5 kg',
+      apar_volume_custom: '',
+    }
+  }
+
+  let body = trimmed.replace(/^apar\b[\s\-:]*/i, '').trim()
+  if (!body) {
+    return {
+      apar_jenis: 'CO2',
+      apar_jenis_custom: '',
+      apar_volume: '5 kg',
+      apar_volume_custom: '',
+    }
+  }
+
+  const knownVolumes = APAR_VOLUME_OPTIONS.filter((o) => o.value !== 'Lainnya')
+    .map((o) => o.value)
+    .sort((a, b) => b.length - a.length)
+
+  let apar_volume = '5 kg'
+  let apar_volume_custom = ''
+  let matchedVolume = false
+
+  for (const vol of knownVolumes) {
+    const escaped = vol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*')
+    const re = new RegExp(`(?:^|\\s)${escaped}$`, 'i')
+    if (re.test(body)) {
+      apar_volume = vol
+      body = body.replace(re, '').trim()
+      matchedVolume = true
+      break
+    }
+  }
+
+  if (!matchedVolume) {
+    const genericVolMatch = body.match(/(\d+(?:[.,]\d+)?\s*(?:kg|l|liter|ltr))$/i)
+    if (genericVolMatch) {
+      const volText = genericVolMatch[1].trim()
+      const normalized = volText.replace('.', ',').toLowerCase()
+      const matchKnown = knownVolumes.find((v) => v.toLowerCase() === normalized)
+      if (matchKnown) {
+        apar_volume = matchKnown
+      } else {
+        apar_volume = 'Lainnya'
+        apar_volume_custom = volText
+      }
+      body = body.slice(0, genericVolMatch.index).trim()
+    } else {
+      apar_volume = 'Lainnya'
+      apar_volume_custom = ''
+    }
+  }
+
+  const knownJenis = APAR_JENIS_OPTIONS.filter((o) => o.value !== 'Lainnya')
+  const matchedJenis = knownJenis.find((o) => o.value.toLowerCase() === body.toLowerCase())
+
+  return {
+    apar_jenis: matchedJenis ? matchedJenis.value : 'Lainnya',
+    apar_jenis_custom: matchedJenis ? '' : body,
+    apar_volume,
+    apar_volume_custom,
+  }
+}
+
+function parseP3kTipe(rawNama) {
+  const match = String(rawNama || '').match(/tipe\s*([abc])\b/i)
+  return match ? match[1].toUpperCase() : 'A'
+}
+
 export default function AdminPanel() {
   const [initialCache] = useState(() => readAdminCache())
   const [activeTab, setActiveTab] = useState('alat') // 'alat' | 'qr' | 'tracking' | 'kategori'
@@ -144,7 +234,16 @@ export default function AdminPanel() {
   const [exporting, setExporting] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [qrAsset, setQrAsset] = useState(null)
-  const [notice, setNotice] = useState(null) // { type: 'success' | 'error', text: string }
+  const [qrReprintInfo, setQrReprintInfo] = useState(null) // { oldKode, newKode } | null
+  const [notice, setNotice] = useState(null) // { type: 'success' | 'warning' | 'error', text: string }
+
+  const qrSectionRef = useRef(null)
+
+  // State modal edit alat
+  const [editAsset, setEditAsset] = useState(null)
+  const [editForm, setEditForm] = useState(EMPTY_EDIT_FORM)
+  const [editSubmitting, setEditSubmitting] = useState(false)
+  const [editError, setEditError] = useState('')
 
   // Filter & pencarian daftar alat
   const [searchQuery, setSearchQuery] = useState('')
@@ -193,6 +292,21 @@ export default function AdminPanel() {
       }),
     [categoryLookup.active]
   )
+
+  const editKategoriOptions = useMemo(() => {
+    if (!editAsset?.kategori) return adminKategoriOptions
+    if (adminKategoriOptions.some((o) => o.value === editAsset.kategori)) {
+      return adminKategoriOptions
+    }
+    return [
+      ...adminKategoriOptions,
+      {
+        value: editAsset.kategori,
+        label: categoryLookup.labelMap[editAsset.kategori] || editAsset.kategori,
+        hint: 'Kategori nonaktif',
+      },
+    ]
+  }, [adminKategoriOptions, editAsset?.kategori, categoryLookup.labelMap])
 
   const trackingKategoriKeys = useMemo(() => {
     const usedKeys = new Set()
@@ -286,6 +400,19 @@ export default function AdminPanel() {
     }
   }, [applyFetchResult])
 
+  // Tutup modal edit dengan tombol Escape
+  useEffect(() => {
+    if (!editAsset) return undefined
+    function handleKeyDown(e) {
+      if (e.key === 'Escape' && !editSubmitting) {
+        setEditAsset(null)
+        setEditError('')
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [editAsset, editSubmitting])
+
   // Hitung badge jumlah alat belum diinspeksi bulan berjalan
   const { year: curYear, month: curMonth } = useMemo(() => getCurrentYearMonth(), [])
   const uncheckedCountThisMonth = useMemo(
@@ -299,7 +426,7 @@ export default function AdminPanel() {
     [assets, inspections, curYear, curMonth]
   )
 
-  // Nama alat otomatis sesuai kategori
+  // Nama alat otomatis sesuai kategori (Form Tambah)
   const jenisAparFinal =
     form.apar_jenis === 'Lainnya' ? form.apar_jenis_custom.trim() : form.apar_jenis
   const volumeAparFinal =
@@ -327,6 +454,39 @@ export default function AdminPanel() {
 
   const selectedEqConfig = categoryLookup.configMap[selectedKategori] || null
 
+  // Kalkulasi preview & deteksi perubahan kode (Modal Edit)
+  const editJenisAparFinal =
+    editForm.apar_jenis === 'Lainnya'
+      ? editForm.apar_jenis_custom.trim()
+      : editForm.apar_jenis
+  const editVolumeAparFinal =
+    editForm.apar_volume === 'Lainnya'
+      ? editForm.apar_volume_custom.trim()
+      : editForm.apar_volume
+
+  const editNamaAlatFinal = useMemo(() => {
+    if (editForm.kategori === 'apar') {
+      return ['APAR', editJenisAparFinal, editVolumeAparFinal].filter(Boolean).join(' ')
+    }
+    if (editForm.kategori === 'p3k') {
+      return `Kotak P3K Tipe ${editForm.p3k_tipe}`
+    }
+    return editForm.nama_alat.trim()
+  }, [
+    editForm.kategori,
+    editForm.p3k_tipe,
+    editForm.nama_alat,
+    editJenisAparFinal,
+    editVolumeAparFinal,
+  ])
+
+  const originalEditKode = String(editAsset?.kode_alat || '').trim().toUpperCase()
+  const editKodeClean = editForm.kode_alat.trim().toUpperCase()
+  const isEditKodeChanged = Boolean(
+    editAsset && editKodeClean && editKodeClean !== originalEditKode
+  )
+  const editEqConfig = categoryLookup.configMap[editForm.kategori] || null
+
   function handleKategoriChange(nextKategori) {
     setNotice(null)
     setForm((prev) => ({
@@ -334,6 +494,71 @@ export default function AdminPanel() {
       kategori: nextKategori,
       tgl_kedaluwarsa: nextKategori === 'apar' ? prev.tgl_kedaluwarsa : '',
     }))
+  }
+
+  function openEditModal(asset) {
+    setEditError('')
+    const kat = asset.kategori || 'apar'
+    const aparSource =
+      kat === 'apar'
+        ? String(asset.nama_alat || '').trim() || String(asset.spesifikasi || '').trim()
+        : ''
+    const parsedApar =
+      kat === 'apar'
+        ? parseAparNamaAlat(aparSource)
+        : {
+            apar_jenis: 'CO2',
+            apar_jenis_custom: '',
+            apar_volume: '5 kg',
+            apar_volume_custom: '',
+          }
+    const defaultName =
+      categoryLookup.configMap[kat]?.defaultName || categoryLookup.labelMap[kat] || ''
+
+    setEditForm({
+      kategori: kat,
+      kode_alat: asset.kode_alat || '',
+      nama_alat: asset.nama_alat || defaultName,
+      lokasi: asset.lokasi || '',
+      ...parsedApar,
+      tgl_kedaluwarsa:
+        kat === 'apar' && asset.tgl_kedaluwarsa
+          ? String(asset.tgl_kedaluwarsa).slice(0, 10)
+          : '',
+      p3k_tipe: kat === 'p3k' ? parseP3kTipe(asset.nama_alat) : 'A',
+    })
+    setEditAsset(asset)
+  }
+
+  function closeEditModal() {
+    if (editSubmitting) return
+    setEditAsset(null)
+    setEditError('')
+  }
+
+  function handleEditKategoriChange(nextKategori) {
+    setEditError('')
+    setEditForm((prev) => {
+      if (nextKategori === prev.kategori) return prev
+      const nextDefaultName =
+        categoryLookup.configMap[nextKategori]?.defaultName ||
+        categoryLookup.labelMap[nextKategori] ||
+        nextKategori
+      return {
+        ...prev,
+        kategori: nextKategori,
+        tgl_kedaluwarsa:
+          nextKategori === 'apar'
+            ? editAsset?.kategori === 'apar' && editAsset?.tgl_kedaluwarsa
+              ? String(editAsset.tgl_kedaluwarsa).slice(0, 10)
+              : prev.tgl_kedaluwarsa
+            : '',
+        nama_alat:
+          nextKategori !== 'apar' && nextKategori !== 'p3k'
+            ? nextDefaultName
+            : prev.nama_alat,
+      }
+    })
   }
 
   async function handleTambah(e) {
@@ -395,6 +620,109 @@ export default function AdminPanel() {
     loadData()
   }
 
+  async function handleSimpanEdit(e) {
+    e.preventDefault()
+    if (!editAsset) return
+    setEditError('')
+
+    const kodeClean = editForm.kode_alat.trim().toUpperCase()
+    const lokasiClean = editForm.lokasi.trim()
+    const kat = editForm.kategori
+
+    if (!kodeClean || !lokasiClean) {
+      setEditError('Kode alat dan lokasi penempatan wajib diisi.')
+      return
+    }
+
+    if (kat === 'apar') {
+      if (!editJenisAparFinal) {
+        setEditError('Silakan isi jenis APAR terlebih dahulu.')
+        return
+      }
+      if (!editVolumeAparFinal) {
+        setEditError('Silakan isi volume/kapasitas APAR terlebih dahulu.')
+        return
+      }
+    } else if (kat !== 'p3k' && !editNamaAlatFinal) {
+      setEditError('Nama alat wajib diisi.')
+      return
+    }
+
+    const prevKat = editAsset.kategori
+    const prevNama = editAsset.nama_alat
+    const prevKode = String(editAsset.kode_alat || '').trim().toUpperCase()
+    const isKodeChanged = kodeClean !== prevKode
+
+    const payload = {
+      kode_alat: kodeClean,
+      kategori: kat,
+      nama_alat: editNamaAlatFinal,
+      lokasi: lokasiClean,
+      // Bersihkan spesifikasi lama jika kategori atau nama alat berubah agar FormInspeksi tidak menampilkan info usang
+      spesifikasi:
+        kat === prevKat && editNamaAlatFinal === prevNama
+          ? (editAsset.spesifikasi ?? null)
+          : null,
+      tgl_kedaluwarsa: kat === 'apar' ? editForm.tgl_kedaluwarsa || null : null,
+    }
+
+    setEditSubmitting(true)
+    const { data: updatedRow, error } = await supabase
+      .from('assets')
+      .update(payload)
+      .eq('id', editAsset.id)
+      .select()
+      .single()
+    setEditSubmitting(false)
+
+    if (error) {
+      const pesan =
+        error.code === '23505'
+          ? `Kode alat ${kodeClean} sudah digunakan oleh alat lain.`
+          : `Gagal memperbarui alat: ${error.message}`
+      setEditError(pesan)
+      return
+    }
+
+    if (!updatedRow) {
+      setEditError('Perubahan tidak tersimpan. Pastikan kebijakan UPDATE di Supabase mengizinkan admin.')
+      return
+    }
+
+    const nextAssets = assets.map((item) => (item.id === updatedRow.id ? updatedRow : item))
+    setAssets(nextAssets)
+    const prevCache = readAdminCache()
+    if (prevCache) {
+      writeAdminCache({ ...prevCache, assets: nextAssets })
+    }
+
+    setEditAsset(null)
+    setEditError('')
+
+    if (isKodeChanged) {
+      setQrReprintInfo({ oldKode: prevKode, newKode: updatedRow.kode_alat })
+      setQrAsset(updatedRow)
+      setNotice({
+        type: 'warning',
+        text: `Kode alat diperbarui (${prevKode} → ${updatedRow.kode_alat}). Cetak ulang dan ganti stiker QR yang terpasang pada alat.`,
+      })
+      setTimeout(() => {
+        qrSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }, 80)
+    } else {
+      if (qrAsset?.id === updatedRow.id) {
+        setQrAsset(updatedRow)
+        setQrReprintInfo(null)
+      }
+      setNotice({
+        type: 'success',
+        text: `Perubahan pada ${updatedRow.kode_alat} (${updatedRow.nama_alat}) berhasil disimpan.`,
+      })
+    }
+
+    loadData()
+  }
+
   async function handleHapus(asset) {
     if (!window.confirm(`Hapus alat ${asset.kode_alat} beserta riwayat inspeksinya?`)) return
     const { error } = await supabase.from('assets').delete().eq('id', asset.id)
@@ -402,7 +730,10 @@ export default function AdminPanel() {
       setNotice({ type: 'error', text: `Gagal menghapus alat: ${error.message}` })
       return
     }
-    if (qrAsset?.id === asset.id) setQrAsset(null)
+    if (qrAsset?.id === asset.id) {
+      setQrAsset(null)
+      setQrReprintInfo(null)
+    }
     setNotice({ type: 'success', text: `Alat ${asset.kode_alat} berhasil dihapus.` })
     loadData()
   }
@@ -793,13 +1124,18 @@ export default function AdminPanel() {
               <div className="min-h-[24px] text-sm">
                 {notice && (
                   <span
-                    className={`inline-flex items-center rounded-lg px-3 py-1 text-xs font-medium ring-1 ring-inset ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ring-1 ring-inset ${
                       notice.type === 'error'
                         ? 'bg-rose-50 text-rose-700 ring-rose-200'
-                        : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                        : notice.type === 'warning'
+                          ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
                     }`}
                   >
-                    {notice.text}
+                    {notice.type === 'warning' && (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span>{notice.text}</span>
                   </span>
                 )}
               </div>
@@ -816,7 +1152,20 @@ export default function AdminPanel() {
 
           {/* Kartu Cetak QR Code Satuan */}
           {qrAsset && (
-            <section className="card-enter mx-auto max-w-sm rounded-2xl border border-slate-300 bg-white p-6 text-center shadow-sm">
+            <section
+              ref={qrSectionRef}
+              className="card-enter mx-auto max-w-sm rounded-2xl border border-slate-300 bg-white p-6 text-center shadow-sm"
+            >
+              {qrReprintInfo && qrReprintInfo.newKode === qrAsset.kode_alat && (
+                <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-left text-xs text-amber-800 print:hidden">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    Kode alat berubah dari <strong>{qrReprintInfo.oldKode}</strong> ke{' '}
+                    <strong>{qrReprintInfo.newKode}</strong>. Cetak ulang &amp; tempel stiker QR
+                    baru ini pada alat.
+                  </span>
+                </div>
+              )}
               <p className="text-xs font-semibold uppercase text-emerald-700">
                 {categoryLookup.labelMap[qrAsset.kategori] || qrAsset.kategori}
               </p>
@@ -851,7 +1200,10 @@ export default function AdminPanel() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setQrAsset(null)}
+                  onClick={() => {
+                    setQrAsset(null)
+                    setQrReprintInfo(null)
+                  }}
                   className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-500 hover:bg-slate-50"
                 >
                   Tutup
@@ -992,7 +1344,7 @@ export default function AdminPanel() {
                             <div className="text-slate-800">{a.nama_alat}</div>
                             {a.kategori === 'apar' && a.tgl_kedaluwarsa && (
                               <div className="text-[11px] text-slate-400">
-                                Exp: {formatTanggalID(a.tgl_kedaluwarsa)}
+                                Exp: {formatTanggalID(String(a.tgl_kedaluwarsa).slice(0, 10))}
                               </div>
                             )}
                           </td>
@@ -1007,21 +1359,36 @@ export default function AdminPanel() {
                             </span>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setQrAsset(a)}
-                              className="mr-2 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                            >
-                              <QrCode className="h-3.5 w-3.5" /> QR
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleHapus(a)}
-                              aria-label={`Hapus ${a.kode_alat}`}
-                              className="inline-flex items-center rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQrReprintInfo(null)
+                                  setQrAsset(a)
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                              >
+                                <QrCode className="h-3.5 w-3.5" /> QR
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(a)}
+                                title={`Edit ${a.kode_alat}`}
+                                aria-label={`Edit ${a.kode_alat}`}
+                                className="inline-flex items-center rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-amber-50 hover:text-amber-600"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleHapus(a)}
+                                title={`Hapus ${a.kode_alat}`}
+                                aria-label={`Hapus ${a.kode_alat}`}
+                                className="inline-flex items-center rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -1057,6 +1424,295 @@ export default function AdminPanel() {
       {activeTab === 'kategori' && (
         <div className="print:hidden">
           <AdminCategoryManager onCategoriesChanged={handleCategoriesChanged} />
+        </div>
+      )}
+
+      {/* Modal Edit Alat */}
+      {editAsset && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-[2px] sm:items-center sm:p-4 print:hidden"
+          onClick={closeEditModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-asset-title"
+            className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-t-3xl bg-white shadow-2xl sm:overflow-visible sm:rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header Modal */}
+            <div className="flex items-start justify-between gap-3 rounded-t-3xl border-b border-slate-100 bg-slate-50/70 px-5 py-4 sm:rounded-t-2xl">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-emerald-700">
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit Data Alat</span>
+                </div>
+                <h2 id="edit-asset-title" className="mt-0.5 truncate text-lg font-bold text-slate-900">
+                  {editAsset.kode_alat}
+                </h2>
+                <p className="truncate text-xs text-slate-500">
+                  {categoryLookup.labelMap[editAsset.kategori] || editAsset.kategori} •{' '}
+                  {editAsset.nama_alat}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                disabled={editSubmitting}
+                aria-label="Tutup modal edit"
+                className="rounded-xl p-1.5 text-slate-400 transition hover:bg-white hover:text-slate-700 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Form Modal */}
+            <form
+              onSubmit={handleSimpanEdit}
+              noValidate
+              className="flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:overflow-visible"
+            >
+              {/* Jenis Alat */}
+              <div className="relative z-30 flex flex-wrap items-end gap-3 border-b border-slate-100 pb-4">
+                <div className="w-full sm:w-72">
+                  <label className={labelClass}>Jenis Alat</label>
+                  <CustomSelect
+                    value={editForm.kategori}
+                    options={editKategoriOptions}
+                    onChange={handleEditKategoriChange}
+                    ariaLabel="Pilih jenis alat"
+                  />
+                </div>
+                {editEqConfig?.frekuensi === 'semester' && (
+                  <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                    {editEqConfig.frekuensiLabel || '1×/Semester'}
+                  </span>
+                )}
+              </div>
+
+              {/* Kode Alat + Peringatan Cetak Ulang QR */}
+              <div className="space-y-2">
+                <div>
+                  <label className={labelClass}>Kode Alat</label>
+                  <input
+                    value={editForm.kode_alat}
+                    onChange={(e) => {
+                      setEditError('')
+                      setEditForm((prev) => ({ ...prev, kode_alat: e.target.value }))
+                    }}
+                    placeholder={getKodePlaceholder(editForm.kategori)}
+                    className={`${inputClass} ${
+                      isEditKodeChanged
+                        ? 'border-amber-400 focus:border-amber-500 focus:ring-amber-100'
+                        : ''
+                    }`}
+                  />
+                  {!isEditKodeChanged && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Mengubah kode alat akan mengubah tautan QR. Cetak ulang stiker QR jika kode
+                      diganti.
+                    </p>
+                  )}
+                </div>
+
+                {isEditKodeChanged && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        Peringatan Cetak Ulang QR ({originalEditKode} → {editKodeClean})
+                      </p>
+                      <p>
+                        Stiker QR lama tidak akan menemukan kode baru. Setelah menyimpan,{' '}
+                        <strong>cetak ulang dan ganti stiker QR</strong> pada alat fisik. Riwayat
+                        inspeksi sebelumnya tetap aman tersimpan.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Field Dinamis Berdasarkan Kategori */}
+              {editForm.kategori === 'apar' ? (
+                <div className="relative z-20 grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass}>Jenis APAR</label>
+                    <CustomSelect
+                      value={editForm.apar_jenis}
+                      options={APAR_JENIS_OPTIONS}
+                      onChange={(val) =>
+                        setEditForm((prev) => ({ ...prev, apar_jenis: val }))
+                      }
+                      ariaLabel="Pilih jenis APAR"
+                    />
+                    {editForm.apar_jenis === 'Lainnya' && (
+                      <input
+                        placeholder="Tulis jenis APAR..."
+                        value={editForm.apar_jenis_custom}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            apar_jenis_custom: e.target.value,
+                          }))
+                        }
+                        className={`${inputClass} mt-2`}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Volume / Kapasitas</label>
+                    <CustomSelect
+                      value={editForm.apar_volume}
+                      options={APAR_VOLUME_OPTIONS}
+                      onChange={(val) =>
+                        setEditForm((prev) => ({ ...prev, apar_volume: val }))
+                      }
+                      ariaLabel="Pilih volume APAR"
+                    />
+                    {editForm.apar_volume === 'Lainnya' && (
+                      <input
+                        placeholder="mis. 4 kg atau 12 L"
+                        value={editForm.apar_volume_custom}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            apar_volume_custom: e.target.value,
+                          }))
+                        }
+                        className={`${inputClass} mt-2`}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Lokasi Penempatan</label>
+                    <input
+                      value={editForm.lokasi}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, lokasi: e.target.value }))
+                      }
+                      placeholder="mis. Line 1, Area CD II"
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>
+                      Tanggal Kedaluwarsa{' '}
+                      <span className="font-normal text-slate-400">(opsional)</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={editForm.tgl_kedaluwarsa}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, tgl_kedaluwarsa: e.target.value }))
+                      }
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              ) : editForm.kategori === 'p3k' ? (
+                <div className="relative z-20 grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass}>Tipe Kotak P3K</label>
+                    <CustomSelect
+                      value={editForm.p3k_tipe}
+                      options={P3K_TIPE_OPTIONS}
+                      onChange={(val) =>
+                        setEditForm((prev) => ({ ...prev, p3k_tipe: val }))
+                      }
+                      ariaLabel="Pilih tipe kotak P3K"
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Lokasi Penempatan</label>
+                    <input
+                      value={editForm.lokasi}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, lokasi: e.target.value }))
+                      }
+                      placeholder="mis. Edu Room, Office"
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass}>Nama Alat</label>
+                    <input
+                      value={editForm.nama_alat}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, nama_alat: e.target.value }))
+                      }
+                      placeholder={
+                        categoryLookup.configMap[editForm.kategori]?.defaultName ||
+                        categoryLookup.labelMap[editForm.kategori] ||
+                        'Nama alat'
+                      }
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Lokasi Penempatan</label>
+                    <input
+                      value={editForm.lokasi}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, lokasi: e.target.value }))
+                      }
+                      placeholder={getLokasiPlaceholder(editForm.kategori)}
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Preview Nama Alat Otomatis untuk APAR / P3K */}
+              {(editForm.kategori === 'apar' || editForm.kategori === 'p3k') && (
+                <div className="rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+                  Nama alat tersimpan:{' '}
+                  <strong className="text-slate-800">{editNamaAlatFinal || '-'}</strong>
+                </div>
+              )}
+
+              {editError && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {/* Footer Aksi Modal */}
+              <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={closeEditModal}
+                  disabled={editSubmitting}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSubmitting}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                    isEditKodeChanged
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {editSubmitting
+                    ? 'Menyimpan...'
+                    : isEditKodeChanged
+                      ? 'Simpan & Buka QR Baru'
+                      : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </main>

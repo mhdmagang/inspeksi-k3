@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 import AnimatedNumber from './AnimatedNumber'
 
@@ -44,16 +44,87 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath()
 }
 
-function computeTooltipStyle(pos, widthThreshold = 220, heightThreshold = 120) {
-  const flipX = pos.x > pos.w - widthThreshold
-  const flipY = pos.y < heightThreshold
-  return {
-    left: flipX
-      ? `${Math.max(8, pos.x - 16)}px`
-      : `${Math.min(Math.max(8, pos.w - 8), pos.x + 16)}px`,
-    top: flipY ? `${pos.y + 18}px` : `${pos.y - 14}px`,
-    transform: `translate(${flipX ? '-100%' : '0'}, ${flipY ? '0' : '-100%'})`,
+function computeTooltipStyle(pos, tipW = 208, tipH = 132) {
+  const pad = 12
+  const gap = 16
+  const maxW = Math.max(120, pos.w - pad * 2)
+  const w = Math.min(tipW, maxW)
+  const h = tipH
+
+  const spaceRight = pos.w - pad - (pos.x + gap)
+  const spaceLeft = pos.x - gap - pad
+
+  // Kursor di wilayah kanan -> tooltip di kiri kursor; di kiri -> di kanan kursor
+  let placeLeft = pos.x >= pos.w / 2
+  if (placeLeft && spaceLeft < w && spaceRight > spaceLeft) {
+    placeLeft = false
+  } else if (!placeLeft && spaceRight < w && spaceLeft > spaceRight) {
+    placeLeft = true
   }
+
+  const rawLeft = placeLeft ? pos.x - gap - w : pos.x + gap
+  const maxLeft = Math.max(pad, pos.w - pad - w)
+  const left = Math.min(Math.max(pad, rawLeft), maxLeft)
+
+  const spaceBottom = pos.h - pad - (pos.y + gap)
+  const spaceTop = pos.y - gap - pad
+
+  // Kursor di wilayah bawah -> tooltip di atas kursor; di atas -> di bawah kursor
+  let placeAbove = pos.y >= pos.h / 2
+  if (placeAbove && spaceTop < h && spaceBottom > spaceTop) {
+    placeAbove = false
+  } else if (!placeAbove && spaceBottom < h && spaceTop > spaceBottom) {
+    placeAbove = true
+  }
+
+  const rawTop = placeAbove ? pos.y - gap - h : pos.y + gap
+  const maxTop = Math.max(pad, pos.h - pad - h)
+  const top = Math.min(Math.max(pad, rawTop), maxTop)
+
+  return {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(top)}px`,
+  }
+}
+
+/* Wrapper posisi terpisah dari .tooltip-enter agar animasi transform tidak merusak koordinat */
+function FloatingTooltip({
+  pos,
+  contentKey,
+  fallbackWidth = 208,
+  fallbackHeight = 132,
+  className = '',
+  children,
+}) {
+  const tipRef = useRef(null)
+  const [size, setSize] = useState({ w: fallbackWidth, h: fallbackHeight })
+
+  useLayoutEffect(() => {
+    const el = tipRef.current
+    if (!el) return
+    const nextW = el.offsetWidth
+    const nextH = el.offsetHeight
+    if (nextW > 0 && nextH > 0) {
+      setSize((prev) =>
+        prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }
+      )
+    }
+  }, [contentKey, pos.w])
+
+  return (
+    <div
+      style={computeTooltipStyle(pos, size.w, size.h)}
+      className="pointer-events-none absolute z-30 hidden sm:block"
+    >
+      <div
+        ref={tipRef}
+        style={{ maxWidth: `${Math.max(120, Math.round(pos.w - 24))}px` }}
+        className={`tooltip-enter rounded-xl border border-slate-200 bg-white/95 text-left shadow-lg backdrop-blur-[2px] ${className}`}
+      >
+        {children}
+      </div>
+    </div>
+  )
 }
 
 function downloadCanvas(canvas, filename) {
@@ -848,9 +919,12 @@ export function DonutChartCard({
 
       {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet) */}
       {activeSeg && tooltipPos && (
-        <div
-          style={computeTooltipStyle(tooltipPos, 185, 95)}
-          className="tooltip-enter pointer-events-none absolute z-30 hidden w-44 rounded-xl border border-slate-200 bg-white/95 p-2.5 text-left shadow-lg backdrop-blur-[2px] sm:block"
+        <FloatingTooltip
+          pos={tooltipPos}
+          contentKey={`${activeSeg.key}-${activeSeg.value}-${activeSeg.pct}`}
+          fallbackWidth={176}
+          fallbackHeight={72}
+          className="w-44 p-2.5"
         >
           <div className="flex items-center gap-1.5">
             <span
@@ -863,7 +937,7 @@ export function DonutChartCard({
             {activeSeg.value} unit{' '}
             <span className="font-normal text-slate-500">({activeSeg.pct}%)</span>
           </p>
-        </div>
+        </FloatingTooltip>
       )}
     </div>
   )
@@ -1092,39 +1166,42 @@ export function StackedColumnChart({
         </div>
       </div>
 
-      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet, di luar scroll container agar tak terpotong) */}
+      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet, tetap di dalam kartu) */}
       {activeItem && tooltipPos && (
-        <div
-          style={computeTooltipStyle(tooltipPos, 215, 130)}
-          className="tooltip-enter pointer-events-none absolute z-30 hidden w-48 rounded-xl border border-slate-200 bg-white/95 p-3 text-left shadow-lg backdrop-blur-[2px] sm:block"
+        <FloatingTooltip
+          pos={tooltipPos}
+          contentKey={`${activeItem.key || activeItem.label}-${activeItem.laik}-${activeItem.perlu}`}
+          fallbackWidth={208}
+          fallbackHeight={132}
+          className="w-52 p-3"
         >
           <p className="text-[10px] font-bold uppercase tracking-wider text-green-700">
             Detail Inspeksi
           </p>
           <p className="mt-0.5 text-xs font-bold text-slate-900">{activeItem.label}</p>
           <div className="mt-2 space-y-1 text-xs tabular-nums">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-slate-600">
                 <span className="h-2 w-2 rounded-full bg-green-700" />
                 Laik
               </span>
               <span className="font-bold text-slate-900">{activeItem.laik}</span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-slate-600">
                 <span className="h-2 w-2 rounded-full bg-red-600" />
                 Perlu Perbaikan
               </span>
               <span className="font-bold text-slate-900">{activeItem.perlu}</span>
             </div>
-            <div className="flex items-center justify-between border-t border-slate-100 pt-1">
+            <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-1">
               <span className="font-medium text-slate-600">Total</span>
               <span className="font-bold text-green-800">
                 {activeItem.laik + activeItem.perlu} inspeksi
               </span>
             </div>
           </div>
-        </div>
+        </FloatingTooltip>
       )}
 
       {data.length > 6 && (
@@ -1321,39 +1398,42 @@ export function HorizontalStackedBarChart({
         </div>
       )}
 
-      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet) */}
+      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet, tetap di dalam kartu) */}
       {activeItem && tooltipPos && (
-        <div
-          style={computeTooltipStyle(tooltipPos, 240, 130)}
-          className="tooltip-enter pointer-events-none absolute z-30 hidden w-56 rounded-xl border border-slate-200 bg-white/95 p-3 text-left shadow-lg backdrop-blur-[2px] sm:block"
+        <FloatingTooltip
+          pos={tooltipPos}
+          contentKey={`${activeItem.key || activeItem.label}-${activeItem.laik}-${activeItem.perlu}`}
+          fallbackWidth={224}
+          fallbackHeight={132}
+          className="w-56 p-3"
         >
           <p className="text-[10px] font-bold uppercase tracking-wider text-green-700">
             {tooltipTitle}
           </p>
           <p className="mt-0.5 text-xs font-bold text-slate-900">{activeItem.label}</p>
           <div className="mt-1.5 space-y-1 text-xs tabular-nums">
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-slate-600">
                 <span className="h-2 w-2 rounded-full bg-green-700" />
                 Laik
               </span>
               <span className="font-bold text-slate-900">{activeItem.laik}</span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-slate-600">
                 <span className="h-2 w-2 rounded-full bg-red-600" />
                 Perlu Perbaikan
               </span>
               <span className="font-bold text-slate-900">{activeItem.perlu}</span>
             </div>
-            <div className="flex justify-between border-t border-slate-100 pt-1">
+            <div className="flex justify-between gap-2 border-t border-slate-100 pt-1">
               <span className="font-medium text-slate-600">Total</span>
               <span className="font-bold text-green-800">
                 {activeItem.laik + activeItem.perlu} inspeksi
               </span>
             </div>
           </div>
-        </div>
+        </FloatingTooltip>
       )}
 
       {data.length > 8 && (
