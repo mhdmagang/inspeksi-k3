@@ -11,6 +11,7 @@ import {
   Search,
 } from 'lucide-react'
 import CustomSelect from './CustomSelect'
+import AnimatedNumber from './AnimatedNumber'
 import { ALL_KATEGORI_KEYS, KATEGORI_LABEL, formatTanggalID } from '../lib/helpers'
 import {
   BULAN_OPTIONS_TRACKING,
@@ -20,7 +21,12 @@ import {
   getEffectiveInspectionDate,
 } from '../lib/inspectionTracking'
 
-export default function InspectionCompliancePanel({ assets = [], inspections = [] }) {
+export default function InspectionCompliancePanel({
+  assets = [],
+  inspections = [],
+  labelMap = KATEGORI_LABEL,
+  kategoriKeys = ALL_KATEGORI_KEYS,
+}) {
   const [{ year: defaultYear, month: defaultMonth }] = useState(() => getCurrentYearMonth())
   const [selectedYear, setSelectedYear] = useState(defaultYear)
   const [selectedMonth, setSelectedMonth] = useState(defaultMonth)
@@ -29,6 +35,8 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
   const [searchText, setSearchText] = useState('')
   const [visibleCount, setVisibleCount] = useState(18)
   const [exporting, setExporting] = useState(false)
+
+  const getKatLabel = (kat) => labelMap?.[kat] || KATEGORI_LABEL[kat] || kat || '-'
 
   const yearOptions = useMemo(() => {
     const years = new Set([defaultYear])
@@ -58,7 +66,7 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
   )
 
   const categoryOptions = useMemo(() => {
-    const keys = new Set(ALL_KATEGORI_KEYS)
+    const keys = new Set(kategoriKeys)
     report.items.forEach((it) => {
       if (it.kategori) keys.add(it.kategori)
     })
@@ -70,10 +78,10 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
       { value: 'semua', label: `Semua Kategori (${report.items.length})` },
       ...Array.from(keys).map((key) => ({
         value: key,
-        label: `${KATEGORI_LABEL[key] || key} (${counts[key] || 0})`,
+        label: `${getKatLabel(key)} (${counts[key] || 0})`,
       })),
     ]
-  }, [report.items])
+  }, [report.items, kategoriKeys, labelMap])
 
   const filteredItems = useMemo(() => {
     const q = searchText.trim().toLowerCase()
@@ -82,16 +90,17 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
       if (statusTab === 'sudah' && !it.checked) return false
       if (selectedKategori !== 'semua' && it.kategori !== selectedKategori) return false
       if (q) {
+        const katText = getKatLabel(it.kategori).toLowerCase()
         return (
           it.kode.toLowerCase().includes(q) ||
           it.nama.toLowerCase().includes(q) ||
           it.lokasi.toLowerCase().includes(q) ||
-          it.kategoriLabel.toLowerCase().includes(q)
+          katText.includes(q)
         )
       }
       return true
     })
-  }, [report.items, statusTab, selectedKategori, searchText])
+  }, [report.items, statusTab, selectedKategori, searchText, labelMap])
 
   const { summary } = report
   const displayedItems = filteredItems.slice(0, visibleCount)
@@ -106,9 +115,7 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
             ? 'Sudah Diinspeksi'
             : 'Semua Status'
       const katLabel =
-        selectedKategori !== 'semua'
-          ? ` • ${KATEGORI_LABEL[selectedKategori] || selectedKategori}`
-          : ''
+        selectedKategori !== 'semua' ? ` • ${getKatLabel(selectedKategori)}` : ''
       await exportComplianceExcel({
         items: filteredItems,
         monthLabel: report.monthLabel,
@@ -232,7 +239,9 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
             Total Alat Aktif
           </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-slate-900">{summary.total}</p>
+          <p className="mt-1 text-xl font-bold tabular-nums text-slate-900">
+            <AnimatedNumber value={summary.total} />
+          </p>
         </div>
 
         <div className="rounded-xl border border-green-200 bg-green-50/70 px-3.5 py-2.5">
@@ -240,9 +249,10 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
             Sudah Dicek
           </p>
           <p className="mt-1 text-xl font-bold tabular-nums text-green-800">
-            {summary.checked}
+            <AnimatedNumber value={summary.checked} />
             <span className="ml-1.5 text-[11px] font-semibold text-green-700">
-              ({summary.laik} Laik • {summary.perlu} Temuan)
+              (<AnimatedNumber value={summary.laik} /> Laik •{' '}
+              <AnimatedNumber value={summary.perlu} /> Temuan)
             </span>
           </p>
         </div>
@@ -252,7 +262,7 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
             Belum Dicek
           </p>
           <p className="mt-1 text-xl font-bold tabular-nums text-amber-900">
-            {summary.unchecked}
+            <AnimatedNumber value={summary.unchecked} />
           </p>
         </div>
 
@@ -262,12 +272,12 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
               Kepatuhan
             </p>
             <span className="text-sm font-bold tabular-nums text-emerald-900">
-              {summary.compliancePct}%
+              <AnimatedNumber value={summary.compliancePct} suffix="%" />
             </span>
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-200/70">
             <div
-              className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+              className="h-full rounded-full bg-emerald-600 transition-all duration-700 ease-out"
               style={{ width: `${summary.compliancePct}%` }}
             />
           </div>
@@ -278,9 +288,21 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { key: 'belum', label: `Belum Dicek (${summary.unchecked})`, activeCls: 'bg-amber-600 text-white border-amber-600' },
-            { key: 'sudah', label: `Sudah Dicek (${summary.checked})`, activeCls: 'bg-green-700 text-white border-green-700' },
-            { key: 'semua', label: `Semua (${summary.total})`, activeCls: 'bg-slate-800 text-white border-slate-800' },
+            {
+              key: 'belum',
+              label: `Belum Dicek (${summary.unchecked})`,
+              activeCls: 'bg-amber-600 text-white border-amber-600',
+            },
+            {
+              key: 'sudah',
+              label: `Sudah Dicek (${summary.checked})`,
+              activeCls: 'bg-green-700 text-white border-green-700',
+            },
+            {
+              key: 'semua',
+              label: `Semua (${summary.total})`,
+              activeCls: 'bg-slate-800 text-white border-slate-800',
+            },
           ].map((tab) => {
             const active = statusTab === tab.key
             return (
@@ -370,7 +392,7 @@ export default function InspectionCompliancePanel({ assets = [], inspections = [
                           {it.kode}
                         </p>
                         <p className="truncate text-[11px] font-medium text-slate-600">
-                          {it.kategoriLabel}
+                          {getKatLabel(it.kategori)}
                         </p>
                       </div>
                       <span

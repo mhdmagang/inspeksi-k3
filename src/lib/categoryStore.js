@@ -139,16 +139,45 @@ export function normalizeCategoryRow(row) {
     ? row.items.map((item) => String(item || '').trim()).filter(Boolean)
     : []
 
+  const usedKeys = new Set()
   const textFields = Array.isArray(row?.text_fields)
     ? row.text_fields
         .filter((f) => f && typeof f === 'object' && String(f.label || '').trim())
-        .map((f, idx) => ({
-          key: slugifyCategory(f.key || f.label) || `field_${idx + 1}`,
-          label: String(f.label || '').trim(),
-          placeholder: String(f.placeholder || '').trim(),
-          helperText: String(f.helperText || '').trim(),
-          required: Boolean(f.required),
-        }))
+        .map((f, idx) => {
+          const baseKey = slugifyCategory(f.key || f.label) || `field_${idx + 1}`
+          let uniqueKey = baseKey
+          let counter = 2
+          while (usedKeys.has(uniqueKey)) {
+            uniqueKey = `${baseKey}_${counter}`
+            counter += 1
+          }
+          usedKeys.add(uniqueKey)
+
+          const rawType = String(f.type || 'text').toLowerCase()
+          const type = rawType === 'number' || rawType === 'date' ? rawType : 'text'
+          const parsedStandar =
+            type === 'number' &&
+            f.standar !== '' &&
+            f.standar !== null &&
+            f.standar !== undefined
+              ? Number(f.standar)
+              : null
+
+          return {
+            key: uniqueKey,
+            type,
+            label: String(f.label || '').trim(),
+            placeholder: String(f.placeholder || '').trim(),
+            helperText: String(f.helperText || '').trim(),
+            unit: type === 'number' ? String(f.unit || '').trim() : '',
+            standar:
+              parsedStandar !== null && Number.isFinite(parsedStandar) && parsedStandar >= 0
+                ? parsedStandar
+                : null,
+            isExpiry: type === 'date' ? Boolean(f.isExpiry) : false,
+            required: Boolean(f.required),
+          }
+        })
     : []
 
   return {

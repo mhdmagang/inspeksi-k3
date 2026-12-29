@@ -23,6 +23,7 @@ import { supabase } from '../lib/supabase'
 import { formatTanggalID, isNegativeAnswer } from '../lib/helpers'
 import { buildCategoryLookup, fetchEquipmentCategories } from '../lib/categoryStore'
 import CustomSelect from '../components/CustomSelect'
+import AnimatedNumber from '../components/AnimatedNumber'
 import MediaLightbox from '../components/MediaLightbox'
 import {
   DonutChartCard,
@@ -31,6 +32,34 @@ import {
   exportAllChartsPng,
   exportSingleChartPng,
 } from '../components/DashboardCharts'
+
+const DASHBOARD_CACHE_KEY = 'k3_dashboard_cache_v1'
+let memoryDashboardCache = null
+
+function readDashboardCache() {
+  if (memoryDashboardCache) return memoryDashboardCache
+  try {
+    const raw = sessionStorage.getItem(DASHBOARD_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && Array.isArray(parsed.assets) && Array.isArray(parsed.inspections)) {
+      memoryDashboardCache = parsed
+      return parsed
+    }
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+  return null
+}
+
+function writeDashboardCache(payload) {
+  memoryDashboardCache = payload
+  try {
+    sessionStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // Abaikan jika kuota sessionStorage penuh; cache memori tetap aktif
+  }
+}
 
 const BULAN_OPTIONS = [
   { value: 'all', label: 'Semua Bulan', short: 'Semua' },
@@ -113,6 +142,7 @@ function ringkasTemuan(row, todayStr, configMap) {
   const hasil = row?.hasil_cek || {}
   const jenis = hasil._jenis
   const temuan = []
+  const refDate = row?.effectiveDate || todayStr
 
   if (jenis === 'p3k') {
     Object.entries(hasil.items || {}).forEach(([nama, detail]) => {
@@ -121,7 +151,6 @@ function ringkasTemuan(row, todayStr, configMap) {
       if (aktual < standar) temuan.push(`${nama} (${aktual}/${standar})`)
     })
 
-    const refDate = row?.effectiveDate || todayStr
     Object.entries(hasil.kadaluarsa || {}).forEach(([nama, expDate]) => {
       if (expDate && expDate < refDate) temuan.push(`${nama} kedaluwarsa`)
     })
@@ -144,6 +173,34 @@ function ringkasTemuan(row, todayStr, configMap) {
     })
   }
 
+  // Cek temuan dari isian tambahan baru (angka kurang dari standar & kalender kedaluwarsa)
+  const tambahan = hasil.isian_tambahan
+  if (tambahan && typeof tambahan === 'object') {
+    Object.entries(tambahan).forEach(([key, info]) => {
+      if (!info || typeof info !== 'object') return
+      const label = String(info.label || key).replace(/:\s*$/, '').trim()
+      const type = String(info.type || 'text').toLowerCase()
+      if (
+        type === 'number' &&
+        info.standar !== null &&
+        info.standar !== undefined &&
+        info.standar !== ''
+      ) {
+        const aktual = Number(info.value)
+        const std = Number(info.standar)
+        if (Number.isFinite(aktual) && Number.isFinite(std) && aktual < std) {
+          const unit = info.unit ? ` ${String(info.unit).trim()}` : ''
+          temuan.push(`${label} (${aktual}/${std}${unit})`)
+        }
+      } else if (type === 'date' && info.isExpiry && typeof info.value === 'string') {
+        const dateOnly = info.value.slice(0, 10)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateOnly) && dateOnly < refDate) {
+          temuan.push(`${label} kedaluwarsa`)
+        }
+      }
+    })
+  }
+
   return temuan
 }
 
@@ -155,8 +212,25 @@ function extractIsianTambahan(row) {
     .map(([key, info]) => {
       if (info && typeof info === 'object') {
         const label = String(info.label || key).replace(/:\s*$/, '').trim()
-        const value = String(info.value ?? '').trim()
-        return value ? { key, label, value } : null
+        const rawVal = info.value
+        if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return null
+        const type = String(info.type || 'text').toLowerCase()
+
+        let value = String(rawVal).trim()
+        if (type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(value)) {
+          value = formatTanggalID(value.slice(0, 10))
+        } else if (type === 'number') {
+          const unit = info.unit ? ` ${String(info.unit).trim()}` : ''
+          const hasStandar =
+            info.standar !== null && info.standar !== undefined && info.standar !== ''
+          if (hasStandar && Number.isFinite(Number(info.standar))) {
+            value = `${Number(rawVal)} / ${Number(info.standar)}${unit}`
+          } else {
+            value = `${value}${unit}`
+          }
+        }
+
+        return { key, label, value }
       }
       const value = String(info ?? '').trim()
       return value ? { key, label: key, value } : null
@@ -203,19 +277,20 @@ async function fetchDashboardData() {
 }
 
 export default function Dashboard() {
-  const [assets, setAssets] = useState([])
-  const [inspections, setInspections] = useState([])
-  const [categories, setCategories] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [initialCache] = useState(() => readDashboardCache())
+  const [assets, setAssets] = useState(() => initialCache?.assets || [])
+  const [inspections, setInspections] = useState(() => initialCache?.inspections || [])
+  const [categories, setCategories] = useState(() => initialCache?.categories || [])
+  const [syncing, setSyncing] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [fetchError, setFetchError] = useState('')
-  const [lastUpdated, setLastUpdated] = useState('')
+  const [lastUpdated, setLastUpdated] = useState(() => initialCache?.updatedAt || '')
 
   // 4 Box Filter
-  const [filterPeriode, setFilterPeriode] = useState('last12') // 'last12' | 'all' | '2026' | ...
-  const [filterBulan, setFilterBulan] = useState('all') // 'all' | '01'..'12'
+  const [filterPeriode, setFilterPeriode] = useState('last12')
+  const [filterBulan, setFilterBulan] = useState('all')
   const [filterAlat, setFilterAlat] = useState('semua')
-  const [filterStatus, setFilterStatus] = useState('semua') // 'semua' | 'Laik' | 'Perlu Perbaikan'
+  const [filterStatus, setFilterStatus] = useState('semua')
 
   // UI state
   const [searchText, setSearchText] = useState('')
@@ -281,16 +356,18 @@ export default function Dashboard() {
       try {
         const result = await fetchDashboardData()
         if (!active) return
+        const updatedAt = formatClockLocal(new Date())
         setAssets(result.assets)
         setInspections(result.inspections)
         setCategories(result.categories)
-        setLastUpdated(formatClockLocal(new Date()))
+        setLastUpdated(updatedAt)
         setFetchError('')
+        writeDashboardCache({ ...result, updatedAt })
       } catch (err) {
         if (!active) return
         setFetchError(err.message || 'Gagal memuat data dashboard.')
       } finally {
-        if (active) setLoading(false)
+        if (active) setSyncing(false)
       }
     })()
 
@@ -304,10 +381,12 @@ export default function Dashboard() {
     setFetchError('')
     try {
       const result = await fetchDashboardData()
+      const updatedAt = formatClockLocal(new Date())
       setAssets(result.assets)
       setInspections(result.inspections)
       setCategories(result.categories)
-      setLastUpdated(formatClockLocal(new Date()))
+      setLastUpdated(updatedAt)
+      writeDashboardCache({ ...result, updatedAt })
     } catch (err) {
       setFetchError(err.message || 'Gagal menyegarkan data.')
     } finally {
@@ -338,7 +417,6 @@ export default function Dashboard() {
     filterAlat !== 'semua' ||
     filterStatus !== 'semua'
 
-  // Normalisasi tanggal efektif & sort desc
   const enrichedInspections = useMemo(() => {
     return inspections
       .map((row) => ({
@@ -353,7 +431,6 @@ export default function Dashboard() {
       })
   }, [inspections])
 
-  // Daftar tahun otomatis dari data + tahun berjalan
   const yearOptions = useMemo(() => {
     const years = new Set([currentYear])
     enrichedInspections.forEach((row) => {
@@ -379,13 +456,11 @@ export default function Dashboard() {
   const last12Months = useMemo(() => getLast12MonthsList(), [])
   const last12Keys = useMemo(() => new Set(last12Months.map((m) => m.key)), [last12Months])
 
-  // Aset yang cocok dengan filter jenis alat
   const assetsByCategory = useMemo(() => {
     if (filterAlat === 'semua') return assets
     return assets.filter((a) => a.kategori === filterAlat)
   }, [assets, filterAlat])
 
-  // Inspeksi yang cocok dengan Filter 1 (Periode), Filter 2 (Bulan), dan Filter 3 (Alat)
   const periodInspections = useMemo(() => {
     return enrichedInspections.filter((row) => {
       const kat = row.assets?.kategori
@@ -411,13 +486,15 @@ export default function Dashboard() {
     })
   }, [enrichedInspections, filterAlat, filterPeriode, filterBulan, last12Keys])
 
-  // Inspeksi yang juga tersaring Filter 4 (Status)
+  // Selaraskan filter 'Perlu Perbaikan' agar ikut menangkap baris 'Tidak Laik' sesuai CHECK constraint
   const filteredInspections = useMemo(() => {
     if (filterStatus === 'semua') return periodInspections
+    if (filterStatus === 'Perlu Perbaikan') {
+      return periodInspections.filter((row) => row.status_hasil !== 'Laik')
+    }
     return periodInspections.filter((row) => row.status_hasil === filterStatus)
   }, [periodInspections, filterStatus])
 
-  // Status terakhir per unit aset unik dalam periode filter
   const unitStats = useMemo(() => {
     const latestByAsset = new Map()
     periodInspections.forEach((row) => {
@@ -455,7 +532,6 @@ export default function Dashboard() {
     return { overall, perCategory, laikTx, perluTx }
   }, [assets, assetsByCategory, periodInspections, dashboardKategoriKeys])
 
-  // Badge filter aktif (tampil di grafik & gambar PNG)
   const activeFilterLabel = useMemo(() => {
     const pLabel =
       filterPeriode === 'last12'
@@ -472,7 +548,6 @@ export default function Dashboard() {
     return [pLabel, bLabel, aLabel, sLabel].filter(Boolean).join(' • ')
   }, [filterPeriode, filterBulan, filterAlat, filterStatus, alatOptions])
 
-  // Data Grafik Tren (Bulanan, atau Mingguan bila memilih 1 bulan tertentu)
   const trendChartConfig = useMemo(() => {
     const isSingleMonth = filterPeriode !== 'last12' && filterBulan !== 'all'
 
@@ -546,7 +621,6 @@ export default function Dashboard() {
     }
   }, [filterPeriode, filterBulan, filteredInspections, last12Months])
 
-  // Data Grafik Horizontal Perbandingan Kategori Alat
   const categoryBarData = useMemo(() => {
     const items = dashboardKategoriKeys.map((key, idx) => ({
       key,
@@ -572,26 +646,7 @@ export default function Dashboard() {
       .map(({ key, label, laik, perlu }) => ({ key, label, laik, perlu }))
   }, [filteredInspections, dashboardKategoriKeys, getKatLabel])
 
-  // Data Grafik Horizontal Lokasi
-  const locationBarData = useMemo(() => {
-    const map = new Map()
-    filteredInspections.forEach((row) => {
-      const loc = (row.assets?.lokasi || 'Tanpa Lokasi').trim() || 'Tanpa Lokasi'
-      if (!map.has(loc)) {
-        map.set(loc, { label: loc, laik: 0, perlu: 0 })
-      }
-      const entry = map.get(loc)
-      if (row.status_hasil === 'Laik') entry.laik += 1
-      else entry.perlu += 1
-    })
-    return Array.from(map.values()).sort((a, b) => {
-      const diff = b.laik + b.perlu - (a.laik + a.perlu)
-      if (diff !== 0) return diff
-      return b.perlu - a.perlu
-    })
-  }, [filteredInspections])
-
-  // Peringatan Kedaluwarsa (Master Aset + Cairan P3K dari inspeksi terakhir tiap kotak)
+  // Peringatan Kedaluwarsa (Master Aset + Cairan P3K + Kalender Kedaluwarsa kategori dinamis)
   const expiryAlerts = useMemo(() => {
     const alerts = []
 
@@ -615,7 +670,7 @@ export default function Dashboard() {
       }
     })
 
-    // 2. Dari inspeksi P3K terakhir per kotak (Aquades, Povidon iodin, Alkohol 70%)
+    // 2. Dari inspeksi P3K terakhir per kotak
     if (filterAlat === 'semua' || filterAlat === 'p3k') {
       const latestP3kByAsset = new Map()
       enrichedInspections.forEach((row) => {
@@ -644,10 +699,43 @@ export default function Dashboard() {
       })
     }
 
+    // 3. Dari isian kalender kedaluwarsa kategori dinamis
+    const latestCustomByAsset = new Map()
+    enrichedInspections.forEach((row) => {
+      const kat = row.assets?.kategori
+      if (filterAlat !== 'semua' && kat !== filterAlat) return
+      if (kat === 'p3k') return
+      if (row.asset_id && !latestCustomByAsset.has(row.asset_id)) {
+        latestCustomByAsset.set(row.asset_id, row)
+      }
+    })
+
+    latestCustomByAsset.forEach((row) => {
+      const tambahan = row.hasil_cek?.isian_tambahan
+      if (!tambahan || typeof tambahan !== 'object') return
+      Object.entries(tambahan).forEach(([key, info]) => {
+        if (!info || typeof info !== 'object') return
+        if (String(info.type || '').toLowerCase() !== 'date' || !info.isExpiry) return
+        const expDate = typeof info.value === 'string' ? info.value.slice(0, 10) : ''
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(expDate)) return
+        const daysLeft = getDaysDiff(expDate, todayStr)
+        if (daysLeft <= 60) {
+          alerts.push({
+            id: `custom-${row.asset_id}-${key}`,
+            kode: row.assets?.kode_alat || '-',
+            kategori: row.assets?.kategori || '-',
+            lokasi: row.assets?.lokasi || '-',
+            item: String(info.label || key).replace(/:\s*$/, '').trim(),
+            dateStr: expDate,
+            daysLeft,
+          })
+        }
+      })
+    })
+
     return alerts.sort((a, b) => a.daysLeft - b.daysLeft)
   }, [assetsByCategory, enrichedInspections, filterAlat, todayStr])
 
-  // Daftar riwayat dengan pencarian teks cepat (termasuk isian tambahan)
   const tableRows = useMemo(() => {
     const q = searchText.trim().toLowerCase()
     if (!q) return filteredInspections
@@ -674,7 +762,6 @@ export default function Dashboard() {
     })
   }, [filteredInspections, searchText, getKatLabel])
 
-  // Helper membangun spesifikasi PNG sesuai grafik yang tampil
   function getAllVisibleChartSpecs() {
     const specs = []
     if (filterAlat === 'semua') {
@@ -716,13 +803,6 @@ export default function Dashboard() {
       })
     }
 
-    specs.push({
-      type: 'horizontal',
-      title: 'Distribusi Inspeksi berdasarkan Lokasi',
-      data: locationBarData,
-      badgeText: activeFilterLabel,
-    })
-
     return specs
   }
 
@@ -745,24 +825,7 @@ export default function Dashboard() {
   }
 
   const animKey = `${filterPeriode}-${filterBulan}-${filterAlat}-${filterStatus}`
-
-  if (loading) {
-    return (
-      <main className="mx-auto max-w-6xl space-y-5 px-3 py-6 sm:px-4 sm:py-8">
-        <div className="h-36 animate-pulse rounded-2xl border border-green-100 bg-white/80" />
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <div
-              key={n}
-              className="h-24 animate-pulse rounded-2xl border border-green-100 bg-white/80"
-            />
-          ))}
-        </div>
-        <div className="h-64 animate-pulse rounded-2xl border border-green-100 bg-white/80" />
-      </main>
-    )
-  }
-
+  const isBusySync = refreshing || syncing
   const visibleExpiry = showAllExpiry ? expiryAlerts : expiryAlerts.slice(0, 6)
   const sudahPct =
     unitStats.overall.total > 0
@@ -793,10 +856,16 @@ export default function Dashboard() {
               </h1>
               <p className="text-xs text-slate-500 sm:text-sm">
                 Rekapitulasi kondisi {dashboardKategoriKeys.length} jenis peralatan &amp; fasilitas K3
-                {lastUpdated && (
-                  <span className="ml-2 inline-flex items-center gap-1 text-green-700">
-                    • Diperbarui {lastUpdated}
+                {isBusySync ? (
+                  <span className="ml-2 inline-flex items-center gap-1 text-emerald-700">
+                    • Sinkronisasi data...
                   </span>
+                ) : (
+                  lastUpdated && (
+                    <span className="ml-2 inline-flex items-center gap-1 text-green-700">
+                      • Diperbarui {lastUpdated}
+                    </span>
+                  )
                 )}
               </p>
             </div>
@@ -810,7 +879,7 @@ export default function Dashboard() {
               title="Refresh data dari Supabase tanpa memuat ulang halaman"
               className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-green-300 hover:bg-green-50 hover:text-green-800 active:scale-95 disabled:opacity-60 sm:text-sm"
             >
-              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-green-700' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${isBusySync ? 'animate-spin text-green-700' : ''}`} />
               <span>{refreshing ? 'Memuat...' : 'Refresh'}</span>
             </button>
 
@@ -850,7 +919,6 @@ export default function Dashboard() {
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-            {/* 1. Periode / Tahun */}
             <div>
               <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Periode / Tahun
@@ -866,7 +934,6 @@ export default function Dashboard() {
               />
             </div>
 
-            {/* 2. Bulan */}
             <div
               title={
                 filterPeriode === 'last12'
@@ -890,7 +957,6 @@ export default function Dashboard() {
               />
             </div>
 
-            {/* 3. Alat */}
             <div>
               <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Jenis Alat
@@ -909,7 +975,6 @@ export default function Dashboard() {
               />
             </div>
 
-            {/* 4. Status */}
             <div>
               <span className="mb-1 block text-[11px] font-medium text-slate-500">
                 Status Hasil
@@ -954,9 +1019,8 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* 5 Kartu KPI (Statis — tidak bisa diklik) */}
+      {/* 5 Kartu KPI dengan Animasi Angka dari 0 */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {/* KPI 1: Total Aset */}
         <div className="card-enter col-span-2 flex flex-col justify-between rounded-2xl bg-gradient-to-br from-green-800 to-green-700 p-4 text-white shadow-sm sm:col-span-1">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-green-100">
@@ -964,7 +1028,9 @@ export default function Dashboard() {
             </p>
             <Layers className="h-4 w-4 text-green-200" />
           </div>
-          <p className="mt-2 text-3xl font-bold tabular-nums">{unitStats.overall.total}</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums">
+            <AnimatedNumber value={unitStats.overall.total} />
+          </p>
           <p className="mt-1 text-[11px] text-green-100">
             {filterAlat === 'semua'
               ? `${dashboardKategoriKeys.length} kategori alat K3`
@@ -974,7 +1040,6 @@ export default function Dashboard() {
           </p>
         </div>
 
-        {/* KPI 2: Sudah Diinspeksi */}
         <div
           className="card-enter flex flex-col justify-between rounded-2xl border border-teal-200 bg-teal-50/80 p-4"
           style={{ animationDelay: '40ms' }}
@@ -986,15 +1051,16 @@ export default function Dashboard() {
             <ClipboardCheck className="h-4 w-4 text-teal-700" />
           </div>
           <p className="mt-2 text-2xl font-bold tabular-nums text-teal-900 sm:text-3xl">
-            {unitStats.overall.sudah}
-            <span className="ml-1.5 text-xs font-semibold text-teal-700">({sudahPct}%)</span>
+            <AnimatedNumber value={unitStats.overall.sudah} />
+            <span className="ml-1.5 text-xs font-semibold text-teal-700">
+              (<AnimatedNumber value={sudahPct} suffix="%" />)
+            </span>
           </p>
           <p className="mt-1 text-[11px] text-teal-700">
-            {periodInspections.length} riwayat inspeksi
+            <AnimatedNumber value={periodInspections.length} /> riwayat inspeksi
           </p>
         </div>
 
-        {/* KPI 3: Laik */}
         <div
           className="card-enter flex flex-col justify-between rounded-2xl border border-green-200 bg-green-50 p-4"
           style={{ animationDelay: '80ms' }}
@@ -1004,13 +1070,16 @@ export default function Dashboard() {
             <CheckCircle2 className="h-4 w-4 text-green-700" />
           </div>
           <p className="mt-2 text-2xl font-bold tabular-nums text-green-800 sm:text-3xl">
-            {unitStats.overall.laik}
-            <span className="ml-1.5 text-xs font-semibold text-green-700">({laikPct}%)</span>
+            <AnimatedNumber value={unitStats.overall.laik} />
+            <span className="ml-1.5 text-xs font-semibold text-green-700">
+              (<AnimatedNumber value={laikPct} suffix="%" />)
+            </span>
           </p>
-          <p className="mt-1 text-[11px] text-green-700">{unitStats.laikTx} cek laik</p>
+          <p className="mt-1 text-[11px] text-green-700">
+            <AnimatedNumber value={unitStats.laikTx} /> cek laik
+          </p>
         </div>
 
-        {/* KPI 4: Perlu Perbaikan */}
         <div
           className="card-enter flex flex-col justify-between rounded-2xl border border-red-200 bg-red-50/90 p-4"
           style={{ animationDelay: '120ms' }}
@@ -1022,13 +1091,16 @@ export default function Dashboard() {
             <AlertTriangle className="h-4 w-4 text-red-600" />
           </div>
           <p className="mt-2 text-2xl font-bold tabular-nums text-red-700 sm:text-3xl">
-            {unitStats.overall.perlu}
-            <span className="ml-1.5 text-xs font-semibold text-red-600">({perluPct}%)</span>
+            <AnimatedNumber value={unitStats.overall.perlu} />
+            <span className="ml-1.5 text-xs font-semibold text-red-600">
+              (<AnimatedNumber value={perluPct} suffix="%" />)
+            </span>
           </p>
-          <p className="mt-1 text-[11px] text-red-600">{unitStats.perluTx} cek temuan</p>
+          <p className="mt-1 text-[11px] text-red-600">
+            <AnimatedNumber value={unitStats.perluTx} /> cek temuan
+          </p>
         </div>
 
-        {/* KPI 5: Belum Diinspeksi */}
         <div
           className="card-enter flex flex-col justify-between rounded-2xl border border-amber-200 bg-amber-50/90 p-4"
           style={{ animationDelay: '160ms' }}
@@ -1040,13 +1112,18 @@ export default function Dashboard() {
             <Clock className="h-4 w-4 text-amber-700" />
           </div>
           <p className="mt-2 text-2xl font-bold tabular-nums text-amber-900 sm:text-3xl">
-            {unitStats.overall.belum}
+            <AnimatedNumber value={unitStats.overall.belum} />
           </p>
           <p className="mt-1 text-[11px] text-amber-700">Unit belum dicek</p>
         </div>
       </section>
 
-      <InspectionCompliancePanel assets={assets} inspections={enrichedInspections} />
+      <InspectionCompliancePanel
+        assets={assets}
+        inspections={enrichedInspections}
+        labelMap={categoryLookup.labelMap}
+        kategoriKeys={dashboardKategoriKeys}
+      />
 
       {/* Status Unit: 1 Donut Total + 1 Kartu Ringkasan Kategori */}
       {filterAlat === 'semua' ? (
@@ -1159,15 +1236,15 @@ export default function Dashboard() {
                       {s.total > 0 && (
                         <div className="flex h-full w-full">
                           <div
-                            className="bg-green-600 transition-all"
+                            className="bg-green-600 transition-all duration-700 ease-out"
                             style={{ width: `${laikW}%` }}
                           />
                           <div
-                            className="bg-red-500 transition-all"
+                            className="bg-red-500 transition-all duration-700 ease-out"
                             style={{ width: `${perluW}%` }}
                           />
                           <div
-                            className="bg-amber-300 transition-all"
+                            className="bg-amber-300 transition-all duration-700 ease-out"
                             style={{ width: `${belumW}%` }}
                           />
                         </div>
@@ -1265,11 +1342,9 @@ export default function Dashboard() {
         />
       </section>
 
-      {/* Baris 2 Grafik: Perbandingan Kategori & Lokasi */}
-      <section
-        className={`grid grid-cols-1 gap-4 ${filterAlat === 'semua' ? 'lg:grid-cols-2' : ''}`}
-      >
-        {filterAlat === 'semua' && (
+      {/* Grafik Perbandingan Kategori Alat (Grafik Lokasi telah dihapus) */}
+      {filterAlat === 'semua' && (
+        <section>
           <HorizontalStackedBarChart
             title="Perbandingan Inspeksi per Alat"
             subtitle="Total inspeksi masuk menurut kategori alat"
@@ -1290,29 +1365,8 @@ export default function Dashboard() {
               )
             }
           />
-        )}
-
-        <HorizontalStackedBarChart
-          title="Distribusi Berdasarkan Lokasi"
-          subtitle="Area dengan jumlah pemeriksaan & temuan terbanyak"
-          badgeText={activeFilterLabel}
-          data={locationBarData}
-          animationKey={`loc-${animKey}`}
-          downloading={downloadingKey === 'location'}
-          onDownload={() =>
-            handleDownloadSingle(
-              'location',
-              {
-                type: 'horizontal',
-                title: 'Distribusi Inspeksi berdasarkan Lokasi',
-                data: locationBarData,
-                badgeText: activeFilterLabel,
-              },
-              `distribusi-lokasi-${todayStr}.png`
-            )
-          }
-        />
-      </section>
+        </section>
+      )}
 
       {/* Panel Peringatan Kedaluwarsa */}
       <section className="card-enter rounded-2xl border border-green-100 bg-white p-4 shadow-sm sm:p-5">
@@ -1333,18 +1387,18 @@ export default function Dashboard() {
                   : 'bg-green-100 text-green-800'
               }`}
             >
-              {expiryAlerts.length}
+              <AnimatedNumber value={expiryAlerts.length} />
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
-            Dari master alat (APAR) &amp; cairan Kotak P3K terbaru
+            Dari master alat, cairan Kotak P3K, &amp; kalender kedaluwarsa kategori terbaru
           </span>
         </div>
 
         {expiryAlerts.length === 0 ? (
           <div className="flex items-center gap-2 rounded-xl border border-green-100 bg-green-50/70 px-3.5 py-2.5 text-xs font-medium text-green-800 sm:text-sm">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-green-700" />
-            <span>Tidak ada alat atau cairan P3K yang kedaluwarsa dalam 60 hari ke depan.</span>
+            <span>Tidak ada alat atau cairan yang kedaluwarsa dalam 60 hari ke depan.</span>
           </div>
         ) : (
           <div className="space-y-2">
@@ -1407,7 +1461,7 @@ export default function Dashboard() {
         <div className="flex flex-col gap-3 bg-gradient-to-r from-green-800 to-green-700 px-4 py-3.5 text-white sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-bold sm:text-base">
-              Daftar Riwayat Inspeksi ({tableRows.length})
+              Daftar Riwayat Inspeksi (<AnimatedNumber value={tableRows.length} />)
             </h2>
           </div>
 
@@ -1426,7 +1480,12 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {tableRows.length === 0 ? (
+        {syncing && inspections.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 px-4 py-12 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
+            <span>Mengambil riwayat inspeksi terbaru...</span>
+          </div>
+        ) : tableRows.length === 0 ? (
           <div className="px-4 py-12 text-center text-sm text-slate-500">
             Tidak ada data inspeksi yang cocok dengan filter saat ini.
           </div>

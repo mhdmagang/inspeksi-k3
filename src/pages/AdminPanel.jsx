@@ -14,11 +14,13 @@ import {
   LayoutList,
   CalendarClock,
   SlidersHorizontal,
+  RefreshCw,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { formatTanggalID } from '../lib/helpers'
 import { buildCategoryLookup, fetchEquipmentCategories } from '../lib/categoryStore'
 import CustomSelect from '../components/CustomSelect'
+import AnimatedNumber from '../components/AnimatedNumber'
 import QrDownloadSection from '../components/QrDownloadSection'
 import InspectionCompliancePanel from '../components/InspectionCompliancePanel'
 import AdminCategoryManager from '../components/AdminCategoryManager'
@@ -27,6 +29,53 @@ import {
   buildComplianceReport,
   getCurrentYearMonth,
 } from '../lib/inspectionTracking'
+
+const ADMIN_CACHE_KEY = 'k3_admin_panel_cache_v1'
+let memoryAdminCache = null
+
+function readAdminCache() {
+  if (memoryAdminCache) return memoryAdminCache
+  try {
+    const raw = sessionStorage.getItem(ADMIN_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && Array.isArray(parsed.assets) && Array.isArray(parsed.inspections)) {
+      memoryAdminCache = parsed
+      return parsed
+    }
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+  return null
+}
+
+function writeAdminCache(payload) {
+  memoryAdminCache = payload
+  try {
+    sessionStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // Abaikan jika kuota penuh; cache memori tetap aktif
+  }
+}
+
+function formatClockLocal(dateObj) {
+  const h = String(dateObj.getHours()).padStart(2, '0')
+  const min = String(dateObj.getMinutes()).padStart(2, '0')
+  return `${h}:${min}`
+}
+
+async function fetchAdminPanelData() {
+  const [assetsRes, inspectionsRes, catRes] = await Promise.all([
+    supabase.from('assets').select('*').order('created_at', { ascending: false }),
+    supabase
+      .from('inspections')
+      .select('id, asset_id, tanggal_inspeksi, inspector_name, status_hasil, hasil_cek')
+      .order('tanggal_inspeksi', { ascending: false }),
+    fetchEquipmentCategories(),
+  ])
+
+  return { assetsRes, inspectionsRes, catRes }
+}
 
 const APAR_JENIS_OPTIONS = [
   { value: 'CO2', label: 'CO2', hint: 'Carbon Dioxide' },
@@ -74,6 +123,9 @@ function getStatusBadgeClass(status) {
   if (lower === 'laik') {
     return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200'
   }
+  if (lower.includes('kedaluwarsa')) {
+    return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200'
+  }
   if (lower.includes('perbaikan') || lower.includes('tidak laik')) {
     return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200'
   }
@@ -81,11 +133,14 @@ function getStatusBadgeClass(status) {
 }
 
 export default function AdminPanel() {
+  const [initialCache] = useState(() => readAdminCache())
   const [activeTab, setActiveTab] = useState('alat') // 'alat' | 'qr' | 'tracking' | 'kategori'
-  const [assets, setAssets] = useState([])
-  const [inspections, setInspections] = useState([])
-  const [categoryRows, setCategoryRows] = useState([])
-  const [loadingAssets, setLoadingAssets] = useState(true)
+  const [assets, setAssets] = useState(() => initialCache?.assets || [])
+  const [inspections, setInspections] = useState(() => initialCache?.inspections || [])
+  const [categoryRows, setCategoryRows] = useState(() => initialCache?.categoryRows || [])
+  const [syncing, setSyncing] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [lastUpdated, setLastUpdated] = useState(() => initialCache?.updatedAt || '')
   const [exporting, setExporting] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [qrAsset, setQrAsset] = useState(null)
@@ -114,7 +169,12 @@ export default function AdminPanel() {
   const categoryLookup = useMemo(() => buildCategoryLookup(categoryRows), [categoryRows])
 
   const handleCategoriesChanged = useCallback((rows) => {
-    setCategoryRows(rows || [])
+    const nextRows = rows || []
+    setCategoryRows(nextRows)
+    const prev = readAdminCache()
+    if (prev) {
+      writeAdminCache({ ...prev, categoryRows: nextRows })
+    }
   }, [])
 
   const adminKategoriOptions = useMemo(
@@ -133,6 +193,20 @@ export default function AdminPanel() {
       }),
     [categoryLookup.active]
   )
+
+  const trackingKategoriKeys = useMemo(() => {
+    const usedKeys = new Set()
+    assets.forEach((a) => {
+      if (a?.kategori) usedKeys.add(a.kategori)
+    })
+    const keys = categoryLookup.all
+      .filter((c) => c.is_active || usedKeys.has(c.slug))
+      .map((c) => c.slug)
+    usedKeys.forEach((k) => {
+      if (!keys.includes(k)) keys.push(k)
+    })
+    return keys
+  }, [assets, categoryLookup.all])
 
   const selectedKategori = useMemo(() => {
     if (adminKategoriOptions.some((o) => o.value === form.kategori)) {
@@ -153,68 +227,64 @@ export default function AdminPanel() {
     [categoryLookup.all, categoryLookup.configMap]
   )
 
-  const loadData = useCallback(async () => {
-    const [assetsRes, inspectionsRes, catRes] = await Promise.all([
-      supabase.from('assets').select('*').order('created_at', { ascending: false }),
-      supabase
-        .from('inspections')
-        .select('id, asset_id, tanggal_inspeksi, inspector_name, status_hasil, hasil_cek')
-        .order('tanggal_inspeksi', { ascending: false }),
-      fetchEquipmentCategories(),
-    ])
+  const applyFetchResult = useCallback((result) => {
+    const { assetsRes, inspectionsRes, catRes } = result
+    let nextAssets = memoryAdminCache?.assets || []
+    let nextInspections = memoryAdminCache?.inspections || []
+    let nextCategories = memoryAdminCache?.categoryRows || []
 
     if (assetsRes.error) {
       setNotice({ type: 'error', text: `Gagal memuat daftar alat: ${assetsRes.error.message}` })
     } else {
-      setAssets(assetsRes.data || [])
+      nextAssets = assetsRes.data || []
+      setAssets(nextAssets)
     }
 
     if (!inspectionsRes.error) {
-      setInspections(inspectionsRes.data || [])
+      nextInspections = inspectionsRes.data || []
+      setInspections(nextInspections)
     }
 
     if (!catRes.error) {
-      setCategoryRows(catRes.rows || [])
+      nextCategories = catRes.rows || []
+      setCategoryRows(nextCategories)
     }
 
-    setLoadingAssets(false)
+    const updatedAt = formatClockLocal(new Date())
+    setLastUpdated(updatedAt)
+    writeAdminCache({
+      assets: nextAssets,
+      inspections: nextInspections,
+      categoryRows: nextCategories,
+      updatedAt,
+    })
   }, [])
+
+  const loadData = useCallback(async () => {
+    const result = await fetchAdminPanelData()
+    applyFetchResult(result)
+    setSyncing(false)
+  }, [applyFetchResult])
+
+  async function handleRefresh() {
+    setRefreshing(true)
+    const result = await fetchAdminPanelData()
+    applyFetchResult(result)
+    setRefreshing(false)
+  }
 
   useEffect(() => {
     let active = true
-    async function init() {
-      const [assetsRes, inspectionsRes, catRes] = await Promise.all([
-        supabase.from('assets').select('*').order('created_at', { ascending: false }),
-        supabase
-          .from('inspections')
-          .select('id, asset_id, tanggal_inspeksi, inspector_name, status_hasil, hasil_cek')
-          .order('tanggal_inspeksi', { ascending: false }),
-        fetchEquipmentCategories(),
-      ])
-
+    ;(async () => {
+      const result = await fetchAdminPanelData()
       if (!active) return
-
-      if (assetsRes.error) {
-        setNotice({ type: 'error', text: `Gagal memuat daftar alat: ${assetsRes.error.message}` })
-      } else {
-        setAssets(assetsRes.data || [])
-      }
-
-      if (!inspectionsRes.error) {
-        setInspections(inspectionsRes.data || [])
-      }
-
-      if (!catRes.error) {
-        setCategoryRows(catRes.rows || [])
-      }
-
-      setLoadingAssets(false)
-    }
-    init()
+      applyFetchResult(result)
+      setSyncing(false)
+    })()
     return () => {
       active = false
     }
-  }, [])
+  }, [applyFetchResult])
 
   // Hitung badge jumlah alat belum diinspeksi bulan berjalan
   const { year: curYear, month: curMonth } = useMemo(() => getCurrentYearMonth(), [])
@@ -378,7 +448,6 @@ export default function AdminPanel() {
     }
   }
 
-  // Hitung opsi filter + jumlah untuk seluruh kategori (termasuk kategori baru & yang nonaktif namun masih punya aset)
   const kategoriFilterOptions = useMemo(() => {
     const counts = {}
     for (const a of assets) {
@@ -449,6 +518,7 @@ export default function AdminPanel() {
     setFilterStatus('semua')
   }
 
+  const isBusySync = syncing || refreshing
   const labelClass = 'mb-1.5 block text-xs font-semibold text-slate-600'
   const inputClass =
     'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-4 focus:ring-emerald-100'
@@ -472,7 +542,7 @@ export default function AdminPanel() {
       key: 'tracking',
       label: 'Tracking Inspeksi',
       icon: CalendarClock,
-      badge: !loadingAssets && uncheckedCountThisMonth > 0 ? uncheckedCountThisMonth : null,
+      badge: uncheckedCountThisMonth > 0 ? uncheckedCountThisMonth : null,
       badgeCls: 'bg-amber-100 text-amber-800',
     },
     {
@@ -487,21 +557,48 @@ export default function AdminPanel() {
   return (
     <main className="mx-auto max-w-5xl space-y-6 px-4 py-8">
       {/* Header Panel Admin */}
-      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <h1 className="text-2xl font-bold text-slate-900">Panel Admin</h1>
-        <button
-          type="button"
-          onClick={handleEksporExcel}
-          disabled={exporting}
-          className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
-          {exporting ? 'Menyiapkan Excel...' : 'Ekspor Excel Riwayat'}
-        </button>
+      <div className="card-enter flex flex-wrap items-center justify-between gap-3 print:hidden">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Panel Admin</h1>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {isBusySync ? (
+              <span className="text-emerald-700">Sinkronisasi data terbaru...</span>
+            ) : (
+              lastUpdated && (
+                <span className="text-emerald-700">Diperbarui {lastUpdated}</span>
+              )
+            )}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            title="Refresh data dari Supabase"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isBusySync ? 'animate-spin text-emerald-600' : ''}`}
+            />
+            <span>{refreshing ? 'Memuat...' : 'Refresh'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEksporExcel}
+            disabled={exporting}
+            className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
+            {exporting ? 'Menyiapkan Excel...' : 'Ekspor Excel Riwayat'}
+          </button>
+        </div>
       </div>
 
       {/* Navigasi Tab Panel Admin */}
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm print:hidden">
+      <div className="card-enter flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm print:hidden">
         {tabs.map((tab) => {
           const Icon = tab.icon
           const active = activeTab === tab.key
@@ -524,7 +621,7 @@ export default function AdminPanel() {
                     active ? 'bg-white/20 text-white' : tab.badgeCls
                   }`}
                 >
-                  {tab.badge}
+                  <AnimatedNumber value={tab.badge} />
                 </span>
               )}
             </button>
@@ -538,7 +635,7 @@ export default function AdminPanel() {
           {/* Form Tambah Alat Dinamis */}
           <form
             onSubmit={handleTambah}
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:hidden"
+            className="card-enter relative z-30 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:hidden"
           >
             <div className="mb-4 flex flex-wrap items-end gap-3 border-b border-slate-100 pb-4">
               <div className="w-full sm:w-72">
@@ -557,7 +654,6 @@ export default function AdminPanel() {
               )}
             </div>
 
-            {/* Field Dinamis Berdasarkan Jenis Alat */}
             {selectedKategori === 'apar' ? (
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
@@ -720,7 +816,7 @@ export default function AdminPanel() {
 
           {/* Kartu Cetak QR Code Satuan */}
           {qrAsset && (
-            <section className="mx-auto max-w-sm rounded-2xl border border-slate-300 bg-white p-6 text-center shadow-sm">
+            <section className="card-enter mx-auto max-w-sm rounded-2xl border border-slate-300 bg-white p-6 text-center shadow-sm">
               <p className="text-xs font-semibold uppercase text-emerald-700">
                 {categoryLookup.labelMap[qrAsset.kategori] || qrAsset.kategori}
               </p>
@@ -765,8 +861,7 @@ export default function AdminPanel() {
           )}
 
           {/* Tabel Master Alat + Filter & Pencarian */}
-          <section className="rounded-2xl border border-slate-200 bg-white shadow-sm print:hidden">
-            {/* Bar Pencarian & Filter */}
+          <section className="card-enter rounded-2xl border border-slate-200 bg-white shadow-sm print:hidden">
             <div className="relative z-20 space-y-3 rounded-t-2xl border-b border-slate-100 px-4 py-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <div className="relative flex-1">
@@ -811,8 +906,15 @@ export default function AdminPanel() {
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                 <span>
-                  Menampilkan <strong className="text-slate-800">{filteredAssets.length}</strong> dari{' '}
-                  <strong className="text-slate-800">{assets.length}</strong> alat
+                  Menampilkan{' '}
+                  <strong className="tabular-nums text-slate-800">
+                    <AnimatedNumber value={filteredAssets.length} />
+                  </strong>{' '}
+                  dari{' '}
+                  <strong className="tabular-nums text-slate-800">
+                    <AnimatedNumber value={assets.length} />
+                  </strong>{' '}
+                  alat
                 </span>
                 {isFiltered && (
                   <button
@@ -826,7 +928,6 @@ export default function AdminPanel() {
               </div>
             </div>
 
-            {/* Wrapper Tabel */}
             <div className="overflow-x-auto rounded-b-2xl">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500">
@@ -840,7 +941,7 @@ export default function AdminPanel() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {loadingAssets ? (
+                  {syncing && assets.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-400">
                         Memuat daftar alat...
@@ -871,7 +972,7 @@ export default function AdminPanel() {
                       const isSemester = cfg?.frekuensi === 'semester'
                       return (
                         <tr key={a.id} className="hover:bg-slate-50">
-                          <td className="px-4 py-3 font-semibold whitespace-nowrap">
+                          <td className="whitespace-nowrap px-4 py-3 font-semibold">
                             <Link
                               to={`/alat/${a.kode_alat}`}
                               className="text-emerald-700 hover:underline"
@@ -879,7 +980,7 @@ export default function AdminPanel() {
                               {a.kode_alat}
                             </Link>
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="whitespace-nowrap px-4 py-3">
                             <div>{categoryLookup.labelMap[a.kategori] || a.kategori}</div>
                             {isSemester && (
                               <span className="mt-0.5 inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
@@ -896,7 +997,7 @@ export default function AdminPanel() {
                             )}
                           </td>
                           <td className="px-4 py-3">{a.lokasi}</td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="whitespace-nowrap px-4 py-3">
                             <span
                               className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${getStatusBadgeClass(
                                 a.status
@@ -905,7 +1006,7 @@ export default function AdminPanel() {
                               {a.status || 'Belum Diinspeksi'}
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
                             <button
                               type="button"
                               onClick={() => setQrAsset(a)}
@@ -943,7 +1044,12 @@ export default function AdminPanel() {
       {/* TAB 3: Tracking & Notifikasi Belum Diinspeksi */}
       {activeTab === 'tracking' && (
         <div className="print:hidden">
-          <InspectionCompliancePanel assets={assets} inspections={inspections} />
+          <InspectionCompliancePanel
+            assets={assets}
+            inspections={inspections}
+            labelMap={categoryLookup.labelMap}
+            kategoriKeys={trackingKategoriKeys}
+          />
         </div>
       )}
 

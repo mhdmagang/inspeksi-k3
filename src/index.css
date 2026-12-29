@@ -117,6 +117,29 @@
   animation: donutEnter 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Animasi scroll-down halus untuk CustomSelect */
+.dropdown-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-6px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 240ms;
+}
+
+.dropdown-panel[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
+}
+
 html {
   scroll-behavior: smooth;
   -webkit-tap-highlight-color: transparent;
@@ -132,6 +155,10 @@ html {
   .bar-grow-x,
   .donut-enter {
     animation: none !important;
+  }
+
+  .dropdown-panel {
+    transition: none !important;
   }
 
   * {

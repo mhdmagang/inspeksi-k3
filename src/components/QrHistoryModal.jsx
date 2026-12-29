@@ -85,14 +85,58 @@ function parseHasilCek(hasilCek, effDate, catConfig = null) {
     }
   }
 
-  // 2. Isian teks tambahan (mis. Spill Kit poin 10)
+  // 2. Isian tambahan (teks, angka vs standar, & kalender kedaluwarsa)
   if (hasilCek.isian_tambahan && typeof hasilCek.isian_tambahan === 'object') {
     for (const [k, val] of Object.entries(hasilCek.isian_tambahan)) {
-      if (val && typeof val === 'object' && val.value) {
+      if (val && typeof val === 'object') {
+        const rawVal = val.value
+        if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue
+
+        const label = String(val.label || formatCheckKey(k)).replace(/:\s*$/, '').trim()
+        const type = String(val.type || 'text').toLowerCase()
+
+        if (type === 'number') {
+          const aktual = Number(rawVal)
+          const unit = val.unit ? ` ${String(val.unit).trim()}` : ''
+          const hasStandar =
+            val.standar !== null &&
+            val.standar !== undefined &&
+            val.standar !== '' &&
+            Number.isFinite(Number(val.standar))
+          const std = hasStandar ? Number(val.standar) : null
+          const isWarning = Boolean(std !== null && Number.isFinite(aktual) && aktual < std)
+
+          entries.push({
+            key: `extra-${k}`,
+            label,
+            value:
+              std !== null && Number.isFinite(aktual)
+                ? `${aktual} / ${std}${unit}`
+                : `${Number.isFinite(aktual) ? aktual : String(rawVal).trim()}${unit}`,
+            isWarning,
+          })
+        } else if (type === 'date') {
+          const dateStr = String(rawVal).slice(0, 10)
+          const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+          entries.push({
+            key: `extra-${k}`,
+            label,
+            value: isValidDate ? formatTanggalID(dateStr) : String(rawVal).trim(),
+            isWarning: Boolean(val.isExpiry && isValidDate && effDate && dateStr < effDate),
+          })
+        } else {
+          entries.push({
+            key: `extra-${k}`,
+            label,
+            value: String(rawVal).trim(),
+            isWarning: false,
+          })
+        }
+      } else if (val !== null && val !== undefined && String(val).trim() !== '') {
         entries.push({
           key: `extra-${k}`,
-          label: val.label || formatCheckKey(k),
-          value: String(val.value),
+          label: formatCheckKey(k),
+          value: String(val).trim(),
           isWarning: false,
         })
       }

@@ -208,7 +208,7 @@ export default function FormInspeksi({ session }) {
 
   function handleExtraTextChange(key, value) {
     setExtraText((prev) => ({ ...prev, [key]: value }))
-    if (value.trim()) {
+    if (String(value ?? '').trim()) {
       setFieldErrors((prev) => {
         if (!prev.textFields[key]) return prev
         const nextText = { ...prev.textFields }
@@ -280,9 +280,26 @@ export default function FormInspeksi({ session }) {
 
     if (eqConfig && eqConfig.textFields?.length > 0) {
       eqConfig.textFields.forEach((field) => {
-        if (field.required && !(extraText[field.key] || '').trim()) {
-          nextErrors.textFields[field.key] = 'Isian ini wajib dilengkapi.'
+        const rawVal = String(extraText[field.key] ?? '').trim()
+        const fType = field.type === 'number' || field.type === 'date' ? field.type : 'text'
+
+        if (field.required && !rawVal) {
+          nextErrors.textFields[field.key] =
+            fType === 'date'
+              ? 'Tanggal wajib diisi.'
+              : fType === 'number'
+                ? 'Angka wajib diisi.'
+                : 'Isian ini wajib dilengkapi.'
           hasError = true
+          return
+        }
+
+        if (fType === 'number' && rawVal !== '') {
+          const numVal = Number(rawVal)
+          if (!Number.isFinite(numVal) || numVal < 0) {
+            nextErrors.textFields[field.key] = 'Wajib berupa angka valid (minimal 0).'
+            hasError = true
+          }
         }
       })
     }
@@ -319,7 +336,7 @@ export default function FormInspeksi({ session }) {
       const jumlahKosong = Object.keys(nextErrors.p3kItems).length
       const expiryKosong = Object.keys(nextErrors.p3kExpiry).length
       if (nextErrors.inspectorName) detailParts.push('nama inspektor')
-      if (textKosong > 0) detailParts.push(`${textKosong} isian bahan/keterangan wajib`)
+      if (textKosong > 0) detailParts.push(`${textKosong} isian tambahan wajib/belum valid`)
       if (jumlahKosong > 0) detailParts.push(`${jumlahKosong} jumlah item P3K`)
       if (expiryKosong > 0) detailParts.push(`${expiryKosong} tanggal kedaluwarsa cairan`)
       if (nextErrors.ttd) detailParts.push('tanda tangan')
@@ -369,16 +386,49 @@ export default function FormInspeksi({ session }) {
       let payloadHasilCek = {}
 
       if (eqConfig) {
-        const adaTemuan = Object.values(hasilCek).some(
+        let adaTemuan = Object.values(hasilCek).some(
           (val) => val === eqConfig.negativeValue || isNegativeAnswer(val)
         )
         const isianTambahan = {}
         ;(eqConfig.textFields || []).forEach((field) => {
-          const val = (extraText[field.key] || '').trim()
-          if (val) {
+          const rawVal = String(extraText[field.key] ?? '').trim()
+          if (!rawVal) return
+
+          const fType = field.type === 'number' || field.type === 'date' ? field.type : 'text'
+
+          if (fType === 'number') {
+            const numVal = Number(rawVal)
+            const hasStandar =
+              field.standar !== null &&
+              field.standar !== undefined &&
+              field.standar !== '' &&
+              Number.isFinite(Number(field.standar))
+            const stdNum = hasStandar ? Number(field.standar) : null
+
+            if (stdNum !== null && numVal < stdNum) adaTemuan = true
+
             isianTambahan[field.key] = {
               label: field.label,
-              value: val,
+              value: numVal,
+              type: 'number',
+              ...(field.unit ? { unit: field.unit } : {}),
+              ...(stdNum !== null ? { standar: stdNum } : {}),
+            }
+          } else if (fType === 'date') {
+            const isExp = Boolean(field.isExpiry)
+            if (isExp && rawVal < tglCek) adaTemuan = true
+
+            isianTambahan[field.key] = {
+              label: field.label,
+              value: rawVal,
+              type: 'date',
+              isExpiry: isExp,
+            }
+          } else {
+            isianTambahan[field.key] = {
+              label: field.label,
+              value: rawVal,
+              type: 'text',
             }
           }
         })
@@ -778,9 +828,169 @@ export default function FormInspeksi({ session }) {
                   </div>
                 ))}
 
-                {/* Isian Teks Tambahan (contoh: Spill Kit poin 10) */}
+                {/* Isian Tambahan: Teks Singkat, Angka/Jumlah, & Kalender */}
                 {(currentConfig.textFields || []).map((field, tIdx) => {
                   const fieldErr = fieldErrors.textFields[field.key]
+                  const fType =
+                    field.type === 'number' || field.type === 'date' ? field.type : 'text'
+                  const rawVal = String(extraText[field.key] ?? '')
+                  const nomor = currentConfig.items.length + tIdx + 1
+
+                  if (fType === 'number') {
+                    const unitText = field.unit ? ` ${String(field.unit).trim()}` : ''
+                    const hasStandar =
+                      field.standar !== null &&
+                      field.standar !== undefined &&
+                      field.standar !== '' &&
+                      Number.isFinite(Number(field.standar))
+                    const stdNum = hasStandar ? Number(field.standar) : null
+                    const parsedNum = rawVal.trim() !== '' ? Number(rawVal) : NaN
+                    const isValidNum = Number.isFinite(parsedNum) && parsedNum >= 0
+                    const isKurang = isValidNum && stdNum !== null && parsedNum < stdNum
+                    const selisih = isKurang ? Number((parsedNum - stdNum).toFixed(2)) : 0
+
+                    return (
+                      <div
+                        key={field.key}
+                        className={`rounded-xl border p-3 ${
+                          fieldErr || isKurang
+                            ? 'border-red-300 bg-red-50/30'
+                            : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <label
+                              htmlFor={`extra-${field.key}`}
+                              className="block text-sm font-medium text-slate-800"
+                            >
+                              <span className="mr-1.5 font-semibold text-slate-500">
+                                {nomor}.
+                              </span>
+                              {field.label}
+                              {field.required && <span className="ml-1 text-red-600">*</span>}
+                            </label>
+                            {field.helperText && (
+                              <p className="mt-0.5 text-xs italic text-slate-500">
+                                {field.helperText}
+                              </p>
+                            )}
+                            {(stdNum !== null || (isValidNum && stdNum !== null)) && (
+                              <div className="mt-1 flex flex-wrap items-center gap-2">
+                                {stdNum !== null && (
+                                  <span className="text-xs text-slate-500">
+                                    Standar: {stdNum}
+                                    {unitText}
+                                  </span>
+                                )}
+                                {isValidNum && stdNum !== null && (
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                      isKurang
+                                        ? 'bg-red-100 text-red-700'
+                                        : 'bg-green-100 text-green-700'
+                                    }`}
+                                  >
+                                    {isKurang ? `Kurang (${selisih})` : 'Sesuai'}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {fieldErr && (
+                              <p className="mt-1 text-xs font-medium text-red-600">{fieldErr}</p>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <input
+                              id={`extra-${field.key}`}
+                              type="number"
+                              min="0"
+                              step="any"
+                              inputMode="decimal"
+                              value={rawVal}
+                              onChange={(e) => handleExtraTextChange(field.key, e.target.value)}
+                              placeholder={field.placeholder || '0'}
+                              className={`min-h-11 w-24 rounded-lg border bg-white px-2.5 py-2 text-center text-sm font-semibold focus:outline-none ${
+                                fieldErr || isKurang
+                                  ? 'border-red-500 focus:border-red-600'
+                                  : 'border-slate-300 focus:border-green-600'
+                              }`}
+                            />
+                            {field.unit && (
+                              <span className="shrink-0 text-xs font-medium text-slate-600">
+                                {field.unit}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  }
+
+                  if (fType === 'date') {
+                    const isExpField = Boolean(field.isExpiry)
+                    const isExpired = Boolean(isExpField && rawVal && rawVal < tglCek)
+
+                    return (
+                      <div
+                        key={field.key}
+                        className={`space-y-2 rounded-xl border p-3 ${
+                          fieldErr || isExpired
+                            ? 'border-red-300 bg-red-50/30'
+                            : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="min-w-0">
+                            <label
+                              htmlFor={`extra-${field.key}`}
+                              className="block text-sm font-medium text-slate-800"
+                            >
+                              <span className="mr-1.5 font-semibold text-slate-500">
+                                {nomor}.
+                              </span>
+                              {field.label}
+                              {field.required && <span className="ml-1 text-red-600">*</span>}
+                            </label>
+                            {field.helperText && (
+                              <p className="mt-0.5 text-xs italic text-slate-500">
+                                {field.helperText}
+                              </p>
+                            )}
+                            {isExpField && (
+                              <p className="mt-0.5 text-[11px] font-medium text-amber-700">
+                                Dipantau otomatis pada peringatan kedaluwarsa (≤ 60 hari)
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2">
+                            <input
+                              id={`extra-${field.key}`}
+                              type="date"
+                              value={rawVal}
+                              onChange={(e) => handleExtraTextChange(field.key, e.target.value)}
+                              className={`min-h-11 rounded-lg border bg-white px-3 py-1.5 text-sm focus:outline-none ${
+                                fieldErr || isExpired
+                                  ? 'border-red-500 focus:border-red-600'
+                                  : 'border-slate-300 focus:border-green-600'
+                              }`}
+                            />
+                            {isExpired && (
+                              <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                                Kedaluwarsa
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {fieldErr && (
+                          <p className="text-xs font-medium text-red-600">{fieldErr}</p>
+                        )}
+                      </div>
+                    )
+                  }
+
                   return (
                     <div
                       key={field.key}
@@ -793,9 +1003,7 @@ export default function FormInspeksi({ session }) {
                           htmlFor={`extra-${field.key}`}
                           className="block text-sm font-medium text-slate-800"
                         >
-                          <span className="mr-1.5 font-semibold text-slate-500">
-                            {currentConfig.items.length + tIdx + 1}.
-                          </span>
+                          <span className="mr-1.5 font-semibold text-slate-500">{nomor}.</span>
                           {field.label}
                           {field.required && <span className="ml-1 text-red-600">*</span>}
                         </label>
@@ -808,7 +1016,7 @@ export default function FormInspeksi({ session }) {
                       <input
                         id={`extra-${field.key}`}
                         type="text"
-                        value={extraText[field.key] || ''}
+                        value={rawVal}
                         onChange={(e) => handleExtraTextChange(field.key, e.target.value)}
                         placeholder={field.placeholder || ''}
                         className={`min-h-11 w-full rounded-lg border bg-white px-3 py-2 text-sm focus:outline-none ${

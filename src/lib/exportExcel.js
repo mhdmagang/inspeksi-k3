@@ -1,4 +1,10 @@
-import { KATEGORI_LABEL, getFrekuensiLabel, isNegativeAnswer } from './helpers'
+import { buildCategoryLookup, fetchEquipmentCategories } from './categoryStore'
+import {
+  KATEGORI_LABEL,
+  getEquipmentConfig,
+  getFrekuensiLabel,
+  isNegativeAnswer,
+} from './helpers'
 
 // File public/logo-clariant.jpeg dilayani Vite di <BASE_URL>logo-clariant.jpeg
 const DEFAULT_LOGO_URL = `${import.meta.env.BASE_URL}logo-clariant.jpeg`
@@ -34,6 +40,12 @@ function formatTanggalIDLong(dateObj) {
   return `${dateObj.getDate()} ${BULAN_ID[dateObj.getMonth()]} ${dateObj.getFullYear()}`
 }
 
+function formatYmdToDmy(raw) {
+  const m = String(raw ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return String(raw ?? '').trim()
+  return `${m[3]}/${m[2]}/${m[1]}`
+}
+
 function toExcelDate(raw) {
   if (!raw) return null
   const str = String(raw)
@@ -55,6 +67,25 @@ function colIndexToLetter(num) {
     n = Math.floor((n - 1) / 26)
   }
   return letters
+}
+
+function resolveKategoriLabel(slug, labelMap = {}) {
+  if (!slug) return '-'
+  return labelMap[slug] || KATEGORI_LABEL[slug] || slug
+}
+
+function resolveFrekuensiLabel(slug, configMap = {}) {
+  const cfg = configMap[slug]
+  if (cfg?.frekuensiLabel) return cfg.frekuensiLabel
+  if (cfg?.frekuensi === 'semester') return '1×/Semester'
+  return getFrekuensiLabel(slug)
+}
+
+function isTemuanNegatif(nilai, catConfig = null) {
+  if (typeof nilai !== 'string') return false
+  if (catConfig?.positiveValue && nilai === catConfig.positiveValue) return false
+  if (catConfig?.negativeValue && nilai === catConfig.negativeValue) return true
+  return isNegativeAnswer(nilai)
 }
 
 // Custom OOXML feature untuk menjamin dropdown AutoFilter muncul di Excel
@@ -331,10 +362,15 @@ function statusStyle(statusText) {
   return { textColor: '#334155', align: 'center' }
 }
 
-function buildTemuanSummary(hasilCek) {
+function buildTemuanSummary(hasilCek, catConfig = null) {
   if (!hasilCek || typeof hasilCek !== 'object') return '-'
   const jenis = hasilCek._jenis
   const temuan = []
+  const refDate =
+    typeof hasilCek.tanggal_pengecekan === 'string' &&
+    /^\d{4}-\d{2}-\d{2}/.test(hasilCek.tanggal_pengecekan)
+      ? hasilCek.tanggal_pengecekan.slice(0, 10)
+      : getTodayLocal()
 
   if (jenis === 'p3k') {
     const items = hasilCek.items || {}
@@ -346,23 +382,54 @@ function buildTemuanSummary(hasilCek) {
       }
     })
 
-    const refDate = hasilCek.tanggal_pengecekan || getTodayLocal()
     const kadaluarsa = hasilCek.kadaluarsa || {}
     Object.entries(kadaluarsa).forEach(([nama, expDate]) => {
-      if (expDate && expDate < refDate) {
+      if (expDate && String(expDate).slice(0, 10) < refDate) {
         temuan.push(`${nama} kedaluwarsa (${expDate})`)
       }
     })
   } else if (jenis && hasilCek.items && typeof hasilCek.items === 'object') {
     Object.entries(hasilCek.items).forEach(([label, nilai]) => {
-      if (isNegativeAnswer(nilai)) {
+      if (isTemuanNegatif(nilai, catConfig)) {
         temuan.push(`${label} (${nilai})`)
       }
     })
   } else if (!jenis) {
     Object.entries(hasilCek).forEach(([label, nilai]) => {
-      if (typeof nilai === 'string' && isNegativeAnswer(nilai)) {
+      if (isTemuanNegatif(nilai, catConfig)) {
         temuan.push(`${label} (${nilai})`)
+      }
+    })
+  }
+
+  // Temuan dari isian tambahan (angka kurang dari standar & tanggal kedaluwarsa)
+  const tambahan = hasilCek.isian_tambahan
+  if (tambahan && typeof tambahan === 'object') {
+    Object.entries(tambahan).forEach(([key, info]) => {
+      if (!info || typeof info !== 'object') return
+      const rawVal = info.value
+      if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return
+
+      const label = String(info.label || key).replace(/:\s*$/, '').trim()
+      const type = String(info.type || 'text').toLowerCase()
+
+      if (
+        type === 'number' &&
+        info.standar !== null &&
+        info.standar !== undefined &&
+        info.standar !== ''
+      ) {
+        const aktual = Number(rawVal)
+        const std = Number(info.standar)
+        if (Number.isFinite(aktual) && Number.isFinite(std) && aktual < std) {
+          const unit = info.unit ? ` ${String(info.unit).trim()}` : ''
+          temuan.push(`${label} (${aktual}/${std}${unit})`)
+        }
+      } else if (type === 'date' && info.isExpiry) {
+        const dateOnly = String(rawVal).slice(0, 10)
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateOnly) && dateOnly < refDate) {
+          temuan.push(`${label} kedaluwarsa (${formatYmdToDmy(dateOnly)})`)
+        }
       }
     })
   }
@@ -377,9 +444,31 @@ function buildIsianTambahanText(hasilCek) {
   const parts = Object.entries(tambahan)
     .map(([key, info]) => {
       if (info && typeof info === 'object') {
-        const label = String(info.label || key).replace(/:\s*$/, '')
-        const val = String(info.value ?? '').trim()
-        return val ? `${label}: ${val}` : ''
+        const rawVal = info.value
+        if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return ''
+
+        const label = String(info.label || key).replace(/:\s*$/, '').trim()
+        const type = String(info.type || 'text').toLowerCase()
+
+        if (type === 'date') {
+          return `${label}: ${formatYmdToDmy(rawVal)}`
+        }
+
+        if (type === 'number') {
+          const unit = info.unit ? ` ${String(info.unit).trim()}` : ''
+          const hasStandar =
+            info.standar !== null &&
+            info.standar !== undefined &&
+            info.standar !== '' &&
+            Number.isFinite(Number(info.standar))
+          const numVal = Number(rawVal)
+          if (hasStandar && Number.isFinite(numVal)) {
+            return `${label}: ${numVal} / ${Number(info.standar)}${unit}`
+          }
+          return `${label}: ${Number.isFinite(numVal) ? numVal : String(rawVal).trim()}${unit}`
+        }
+
+        return `${label}: ${String(rawVal).trim()}`
       }
       const val = String(info ?? '').trim()
       return val ? `${key}: ${val}` : ''
@@ -396,11 +485,29 @@ export async function exportLaporanExcel({
   filterKategori = 'semua',
   mode = 'all', // 'all' | 'filtered' | 'selected'
   filterLabel = '',
+  labelMap = null,
+  configMap = null,
 }) {
-  const [{ default: writeExcelFile }, logoAsset] = await Promise.all([
+  const needCategories = labelMap == null || configMap == null
+
+  const [{ default: writeExcelFile }, logoAsset, catRes] = await Promise.all([
     import('write-excel-file/browser'),
     fetchLogoAsset(logoUrl),
+    needCategories
+      ? fetchEquipmentCategories().catch((err) => {
+          console.warn('[exportExcel] Gagal memuat kategori dinamis:', err)
+          return { rows: [], error: err }
+        })
+      : Promise.resolve({ rows: [], error: null }),
   ])
+
+  const fetchedLookup =
+    needCategories && !catRes?.error && Array.isArray(catRes?.rows)
+      ? buildCategoryLookup(catRes.rows)
+      : { labelMap: {}, configMap: {} }
+
+  const resolvedLabelMap = labelMap || fetchedLookup.labelMap || {}
+  const resolvedConfigMap = configMap || fetchedLookup.configMap || {}
 
   const hasKatFilter =
     mode !== 'selected' && Boolean(filterKategori && filterKategori !== 'semua')
@@ -439,7 +546,7 @@ export async function exportLaporanExcel({
     contextLabel = ` (${filterLabel})`
     fileSlug = `-${filterLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`
   } else if (hasKatFilter) {
-    contextLabel = ` (${KATEGORI_LABEL[filterKategori] || filterKategori})`
+    contextLabel = ` (${resolveKategoriLabel(filterKategori, resolvedLabelMap)})`
     fileSlug = `-${filterKategori}`
   }
 
@@ -482,18 +589,19 @@ export async function exportLaporanExcel({
 
   const riwayatBody = scopedInspections.map((r, idx) => {
     const rowBg = idx % 2 === 1 ? ZEBRA_BG : '#FFFFFF'
-    const kategori = r.assets?.kategori
     const hasilCek = r.hasil_cek || {}
+    const kategori = r.assets?.kategori || hasilCek._jenis
+    const catConfig = resolvedConfigMap[kategori] ?? getEquipmentConfig(kategori)
     const tglTampil = hasilCek.tanggal_pengecekan || r.tanggal_inspeksi
-    const temuanText = buildTemuanSummary(hasilCek)
+    const temuanText = buildTemuanSummary(hasilCek, catConfig)
     const tambahanText = buildIsianTambahanText(hasilCek)
 
     return [
       numberCell(idx + 1, rowBg),
       dateCell(tglTampil, rowBg),
       textCell(r.assets?.kode_alat, rowBg, { bold: true }),
-      textCell(KATEGORI_LABEL[kategori] || kategori, rowBg, { wrap: true }),
-      textCell(getFrekuensiLabel(kategori), rowBg, { align: 'center' }),
+      textCell(resolveKategoriLabel(kategori, resolvedLabelMap), rowBg, { wrap: true }),
+      textCell(resolveFrekuensiLabel(kategori, resolvedConfigMap), rowBg, { align: 'center' }),
       textCell(r.assets?.nama_alat, rowBg, { wrap: true }),
       textCell(r.assets?.lokasi, rowBg, { wrap: true }),
       textCell(r.inspector_name, rowBg, { wrap: true }),
@@ -550,8 +658,8 @@ export async function exportLaporanExcel({
     return [
       numberCell(idx + 1, rowBg),
       textCell(a.kode_alat, rowBg, { bold: true }),
-      textCell(KATEGORI_LABEL[a.kategori] || a.kategori, rowBg, { wrap: true }),
-      textCell(getFrekuensiLabel(a.kategori), rowBg, { align: 'center' }),
+      textCell(resolveKategoriLabel(a.kategori, resolvedLabelMap), rowBg, { wrap: true }),
+      textCell(resolveFrekuensiLabel(a.kategori, resolvedConfigMap), rowBg, { align: 'center' }),
       textCell(a.nama_alat, rowBg, { wrap: true }),
       textCell(a.lokasi, rowBg, { wrap: true }),
       textCell(a.status, rowBg, statusStyle(a.status)),

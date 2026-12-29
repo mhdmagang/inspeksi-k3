@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
+import AnimatedNumber from './AnimatedNumber'
 
 const COLORS = {
   laik: '#15803d', // green-700
@@ -43,6 +44,18 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath()
 }
 
+function computeTooltipStyle(pos, widthThreshold = 220, heightThreshold = 120) {
+  const flipX = pos.x > pos.w - widthThreshold
+  const flipY = pos.y < heightThreshold
+  return {
+    left: flipX
+      ? `${Math.max(8, pos.x - 16)}px`
+      : `${Math.min(Math.max(8, pos.w - 8), pos.x + 16)}px`,
+    top: flipY ? `${pos.y + 18}px` : `${pos.y - 14}px`,
+    transform: `translate(${flipX ? '-100%' : '0'}, ${flipY ? '0' : '-100%'})`,
+  }
+}
+
 function downloadCanvas(canvas, filename) {
   return new Promise((resolve) => {
     if (canvas.toBlob) {
@@ -78,7 +91,6 @@ function drawCardFrame(ctx, x, y, w, h, title, badgeText) {
   ctx.lineWidth = 1.5
   ctx.stroke()
 
-  // Garis aksen vertikal hijau
   ctx.fillStyle = COLORS.laik
   roundRectPath(ctx, x + 22, y + 20, 4, 22, 2)
   ctx.fill()
@@ -239,7 +251,6 @@ function drawStackedColumnOnCtx(ctx, x, y, w, h, spec) {
   const maxVal = Math.max(0, ...data.map((d) => d.laik + d.perlu))
   const axisMax = niceAxisMax(maxVal)
 
-  // Gridlines & Y labels
   ctx.font = '500 11px system-ui, -apple-system, Segoe UI, sans-serif'
   ctx.textBaseline = 'middle'
   for (let i = 0; i <= 4; i++) {
@@ -327,7 +338,7 @@ function drawHorizontalStackedOnCtx(ctx, x, y, w, h, spec) {
     ctx.fillStyle = COLORS.axis
     ctx.textAlign = 'center'
     ctx.font = '500 13px system-ui, -apple-system, Segoe UI, sans-serif'
-    ctx.fillText('Belum ada data lokasi pada filter ini', x + w / 2, plotY + plotH / 2)
+    ctx.fillText('Belum ada data pada filter ini', x + w / 2, plotY + plotH / 2)
     return
   }
 
@@ -481,7 +492,6 @@ export async function exportAllChartsPng(specs, filterLabel, fileDate) {
   ctx.fillStyle = '#f0fdf4'
   ctx.fillRect(0, 0, width, totalH)
 
-  // Header report
   ctx.fillStyle = COLORS.laik
   ctx.fillRect(0, 0, width, headerH)
   ctx.fillStyle = '#ffffff'
@@ -554,6 +564,84 @@ function ChartCardHeader({ title, subtitle, badgeText, onDownload, downloading }
   )
 }
 
+/* Komponen SVG donat terpisah supaya remount cleanly saat filter/data berubah dan menggambar lingkaran dari 0° */
+function DonutRingSvg({
+  segments,
+  total,
+  r,
+  circumference,
+  activeKey,
+  onEnter,
+  onLeave,
+  onPointerDown,
+  onToggle,
+}) {
+  const [revealed, setRevealed] = useState(false)
+
+  useEffect(() => {
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setRevealed(true))
+    })
+    return () => {
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+    }
+  }, [])
+
+  return (
+    <svg
+      viewBox="0 0 120 120"
+      className="h-full w-full -rotate-90"
+      onPointerLeave={onLeave}
+    >
+      <circle
+        cx="60"
+        cy="60"
+        r={r}
+        fill="none"
+        stroke="#f1f5f9"
+        strokeWidth="16"
+      />
+      {total > 0 &&
+        segments.map((seg, idx) => {
+          if (seg.value <= 0) return null
+          const isActive = activeKey === seg.key
+          const opacity =
+            activeKey && !isActive
+              ? 0.28
+              : seg.dimmedByFilter
+                ? 0.22
+                : 1
+          return (
+            <circle
+              key={seg.key}
+              cx="60"
+              cy="60"
+              r={r}
+              fill="none"
+              stroke={seg.color}
+              strokeWidth={isActive ? 19 : 16}
+              strokeDasharray={`${revealed ? seg.length : 0} ${circumference}`}
+              strokeDashoffset={revealed ? seg.offset : 0}
+              className="cursor-pointer"
+              style={{
+                opacity,
+                transition: `stroke-dasharray 720ms cubic-bezier(0.22, 1, 0.36, 1) ${idx * 45}ms, stroke-dashoffset 720ms cubic-bezier(0.22, 1, 0.36, 1) ${idx * 45}ms, stroke-width 150ms ease, opacity 180ms ease`,
+              }}
+              onPointerEnter={(e) => onEnter(seg.key, e)}
+              onPointerDown={onPointerDown}
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggle(seg.key)
+              }}
+            />
+          )
+        })}
+    </svg>
+  )
+}
+
 export function DonutChartCard({
   title,
   subtitle,
@@ -568,6 +656,8 @@ export function DonutChartCard({
   animationKey,
 }) {
   const [activeKey, setActiveKey] = useState(null)
+  const [tooltipPos, setTooltipPos] = useState(null)
+  const cardRef = useRef(null)
   const pointerTypeRef = useRef('mouse')
 
   const total = laik + perlu + belum
@@ -593,34 +683,29 @@ export function DonutChartCard({
 
   const activeSeg = segments.find((s) => s.key === activeKey) || null
 
-  const centerMain = activeSeg
-    ? String(activeSeg.value)
-    : statusFilter === 'Laik'
-      ? String(laik)
-      : statusFilter === 'Perlu Perbaikan'
-        ? String(perlu)
-        : `${sudah}/${total}`
-
-  const centerSub = activeSeg
-    ? `${activeSeg.pct}% • ${activeSeg.key === 'Perlu Perbaikan' ? 'Perlu' : activeSeg.key === 'Belum Diinspeksi' ? 'Belum' : 'Laik'}`
-    : statusFilter === 'Laik'
-      ? 'Laik'
-      : statusFilter === 'Perlu Perbaikan'
-        ? 'Perlu'
-        : total > 0
-          ? `${Math.round((sudah / total) * 100)}% dicek`
-          : 'Kosong'
+  function updateCursor(e) {
+    if (!cardRef.current || (e.pointerType || 'mouse') === 'touch') return
+    const rect = cardRef.current.getBoundingClientRect()
+    setTooltipPos({
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    })
+  }
 
   function handlePointerEnter(key, e) {
     pointerTypeRef.current = e.pointerType || 'mouse'
     if (pointerTypeRef.current !== 'touch') {
       setActiveKey(key)
+      updateCursor(e)
     }
   }
 
   function handlePointerLeave(e) {
     if ((e.pointerType || 'mouse') !== 'touch') {
       setActiveKey(null)
+      setTooltipPos(null)
     }
   }
 
@@ -634,10 +719,11 @@ export function DonutChartCard({
 
   return (
     <div
+      ref={cardRef}
       onClick={() => {
         if (pointerTypeRef.current === 'touch') setActiveKey(null)
       }}
-      className="card-enter flex h-full flex-col rounded-2xl border border-green-100 bg-white p-4 shadow-sm transition-shadow duration-200 hover:shadow-md sm:p-5"
+      className="card-enter relative flex h-full flex-col rounded-2xl border border-green-100 bg-white p-4 shadow-sm transition-shadow duration-200 hover:shadow-md sm:p-5"
     >
       <ChartCardHeader
         title={title}
@@ -653,61 +739,54 @@ export function DonutChartCard({
         }`}
       >
         <div
-          key={animationKey}
           className={`donut-enter relative shrink-0 ${expanded ? 'h-44 w-44' : 'h-36 w-36'}`}
-          onPointerLeave={handlePointerLeave}
+          onPointerMove={updateCursor}
         >
-          <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
-            <circle
-              cx="60"
-              cy="60"
-              r={r}
-              fill="none"
-              stroke="#f1f5f9"
-              strokeWidth="16"
-            />
-            {total > 0 &&
-              segments.map((seg) => {
-                if (seg.value <= 0) return null
-                const isActive = activeKey === seg.key
-                const opacity =
-                  activeKey && !isActive
-                    ? 0.28
-                    : seg.dimmedByFilter
-                      ? 0.22
-                      : 1
-                return (
-                  <circle
-                    key={seg.key}
-                    cx="60"
-                    cy="60"
-                    r={r}
-                    fill="none"
-                    stroke={seg.color}
-                    strokeWidth={isActive ? 19 : 16}
-                    strokeDasharray={`${seg.length} ${circumference}`}
-                    strokeDashoffset={seg.offset}
-                    className="cursor-pointer transition-all duration-200"
-                    style={{ opacity }}
-                    onPointerEnter={(e) => handlePointerEnter(seg.key, e)}
-                    onPointerDown={(e) => {
-                      pointerTypeRef.current = e.pointerType || 'mouse'
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleToggle(seg.key)
-                    }}
-                  />
-                )
-              })}
-          </svg>
+          <DonutRingSvg
+            key={`${animationKey || 'donut'}-${total}-${laik}-${perlu}-${belum}`}
+            segments={segments}
+            total={total}
+            r={r}
+            circumference={circumference}
+            activeKey={activeKey}
+            onEnter={handlePointerEnter}
+            onLeave={handlePointerLeave}
+            onPointerDown={(e) => {
+              pointerTypeRef.current = e.pointerType || 'mouse'
+            }}
+            onToggle={handleToggle}
+          />
 
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
             <span className={`font-bold tabular-nums text-slate-900 ${expanded ? 'text-2xl' : 'text-xl'}`}>
-              {centerMain}
+              {activeSeg ? (
+                activeSeg.value
+              ) : statusFilter === 'Laik' ? (
+                <AnimatedNumber value={laik} />
+              ) : statusFilter === 'Perlu Perbaikan' ? (
+                <AnimatedNumber value={perlu} />
+              ) : (
+                <>
+                  <AnimatedNumber value={sudah} />/<AnimatedNumber value={total} />
+                </>
+              )}
             </span>
             <span className="max-w-[78px] truncate text-[11px] font-medium text-slate-500">
-              {centerSub}
+              {activeSeg
+                ? `${activeSeg.pct}% • ${
+                    activeSeg.key === 'Perlu Perbaikan'
+                      ? 'Perlu'
+                      : activeSeg.key === 'Belum Diinspeksi'
+                        ? 'Belum'
+                        : 'Laik'
+                  }`
+                : statusFilter === 'Laik'
+                  ? 'Laik'
+                  : statusFilter === 'Perlu Perbaikan'
+                    ? 'Perlu'
+                    : total > 0
+                      ? `${Math.round((sudah / total) * 100)}% dicek`
+                      : 'Kosong'}
             </span>
           </div>
         </div>
@@ -720,6 +799,7 @@ export function DonutChartCard({
                 key={seg.key}
                 type="button"
                 onPointerEnter={(e) => handlePointerEnter(seg.key, e)}
+                onPointerMove={updateCursor}
                 onPointerLeave={handlePointerLeave}
                 onPointerDown={(e) => {
                   pointerTypeRef.current = e.pointerType || 'mouse'
@@ -745,13 +825,16 @@ export function DonutChartCard({
                     {seg.label}
                   </span>
                   <span className="font-bold tabular-nums text-slate-900">
-                    {seg.value}{' '}
-                    <span className="font-normal text-slate-500">({seg.pct}%)</span>
+                    <AnimatedNumber value={seg.value} />{' '}
+                    <span className="font-normal text-slate-500">
+                      (<AnimatedNumber value={seg.pct} suffix="%" />)
+                    </span>
                   </span>
                 </div>
                 {expanded && (
                   <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/70">
                     <div
+                      key={`${animationKey || 'donut-bar'}-${seg.pct}`}
                       className="bar-grow-x h-full rounded-full"
                       style={{ width: `${seg.pct}%`, backgroundColor: seg.color }}
                     />
@@ -762,6 +845,26 @@ export function DonutChartCard({
           })}
         </div>
       </div>
+
+      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet) */}
+      {activeSeg && tooltipPos && (
+        <div
+          style={computeTooltipStyle(tooltipPos, 185, 95)}
+          className="tooltip-enter pointer-events-none absolute z-30 hidden w-44 rounded-xl border border-slate-200 bg-white/95 p-2.5 text-left shadow-lg backdrop-blur-[2px] sm:block"
+        >
+          <div className="flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: activeSeg.color }}
+            />
+            <span className="text-xs font-bold text-slate-900">{activeSeg.label}</span>
+          </div>
+          <p className="mt-1 text-xs font-semibold tabular-nums text-slate-700">
+            {activeSeg.value} unit{' '}
+            <span className="font-normal text-slate-500">({activeSeg.pct}%)</span>
+          </p>
+        </div>
+      )}
     </div>
   )
 }
@@ -777,6 +880,8 @@ export function StackedColumnChart({
   minScrollWidth = 460,
 }) {
   const [activeIdx, setActiveIdx] = useState(null)
+  const [tooltipPos, setTooltipPos] = useState(null)
+  const cardRef = useRef(null)
   const pointerTypeRef = useRef('mouse')
 
   const maxVal = Math.max(0, ...data.map((d) => d.laik + d.perlu))
@@ -784,16 +889,29 @@ export function StackedColumnChart({
   const ticks = [4, 3, 2, 1, 0].map((i) => Math.round((i / 4) * axisMax))
   const activeItem = activeIdx !== null ? data[activeIdx] || null : null
 
+  function updateCursor(e) {
+    if (!cardRef.current || (e.pointerType || 'mouse') === 'touch') return
+    const rect = cardRef.current.getBoundingClientRect()
+    setTooltipPos({
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    })
+  }
+
   function handleEnter(idx, e) {
     pointerTypeRef.current = e.pointerType || 'mouse'
     if (pointerTypeRef.current !== 'touch') {
       setActiveIdx(idx)
+      updateCursor(e)
     }
   }
 
   function handleLeave(e) {
     if ((e.pointerType || 'mouse') !== 'touch') {
       setActiveIdx(null)
+      setTooltipPos(null)
     }
   }
 
@@ -807,10 +925,11 @@ export function StackedColumnChart({
 
   return (
     <div
+      ref={cardRef}
       onClick={() => {
         if (pointerTypeRef.current === 'touch') setActiveIdx(null)
       }}
-      className="card-enter rounded-2xl border border-green-100 bg-white p-4 shadow-sm transition-shadow duration-200 hover:shadow-md sm:p-5"
+      className="card-enter relative rounded-2xl border border-green-100 bg-white p-4 shadow-sm transition-shadow duration-200 hover:shadow-md sm:p-5"
     >
       <ChartCardHeader
         title={title}
@@ -869,6 +988,7 @@ export function StackedColumnChart({
         <div
           style={{ minWidth: data.length > 6 ? `${minScrollWidth}px` : '100%' }}
           className="relative"
+          onPointerMove={updateCursor}
           onPointerLeave={handleLeave}
         >
           <div className="flex h-56 items-stretch sm:h-64">
@@ -907,7 +1027,6 @@ export function StackedColumnChart({
                   const laikPct = axisMax > 0 ? (d.laik / axisMax) * 100 : 0
                   const perluPct = axisMax > 0 ? (d.perlu / axisMax) * 100 : 0
                   const isActive = activeIdx === idx
-                  const alignRight = idx >= data.length * 0.55
 
                   return (
                     <div
@@ -924,7 +1043,6 @@ export function StackedColumnChart({
                         isActive ? 'bg-green-50/90' : 'hover:bg-green-50/60'
                       }`}
                     >
-                      {/* Total number label above bar */}
                       <span
                         className={`mb-1 text-[11px] font-bold tabular-nums transition-opacity ${
                           total > 0 ? 'text-slate-700 opacity-100' : 'text-transparent opacity-0'
@@ -933,7 +1051,6 @@ export function StackedColumnChart({
                         {total}
                       </span>
 
-                      {/* Stacked Bar */}
                       <div
                         className="bar-grow-y flex w-6 flex-col justify-end overflow-hidden rounded-t-md sm:w-8 md:w-10"
                         style={{
@@ -959,7 +1076,6 @@ export function StackedColumnChart({
                         )}
                       </div>
 
-                      {/* X Axis label */}
                       <span
                         className={`pointer-events-none absolute -bottom-6 w-full truncate px-0.5 text-center text-[10px] font-medium sm:text-[11px] ${
                           isActive ? 'font-bold text-green-800' : 'text-slate-500'
@@ -967,40 +1083,6 @@ export function StackedColumnChart({
                       >
                         {d.shortLabel || d.label}
                       </span>
-
-                      {/* Floating Tooltip (Desktop / Tablet) */}
-                      {isActive && (
-                        <div
-                          className={`tooltip-enter pointer-events-none absolute top-4 z-20 hidden w-48 rounded-xl border border-slate-200 bg-white/98 p-3 text-left shadow-lg sm:block ${
-                            alignRight ? 'right-full mr-2' : 'left-full ml-2'
-                          }`}
-                        >
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-green-700">
-                            Detail Inspeksi
-                          </p>
-                          <p className="mt-0.5 text-xs font-bold text-slate-900">{d.label}</p>
-                          <div className="mt-2 space-y-1 text-xs tabular-nums">
-                            <div className="flex items-center justify-between">
-                              <span className="inline-flex items-center gap-1.5 text-slate-600">
-                                <span className="h-2 w-2 rounded-full bg-green-700" />
-                                Laik
-                              </span>
-                              <span className="font-bold text-slate-900">{d.laik}</span>
-                            </div>
-                            <div className="flex items-center justify-between">
-                              <span className="inline-flex items-center gap-1.5 text-slate-600">
-                                <span className="h-2 w-2 rounded-full bg-red-600" />
-                                Perlu Perbaikan
-                              </span>
-                              <span className="font-bold text-slate-900">{d.perlu}</span>
-                            </div>
-                            <div className="flex items-center justify-between border-t border-slate-100 pt-1">
-                              <span className="font-medium text-slate-600">Total</span>
-                              <span className="font-bold text-green-800">{total} inspeksi</span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )
                 })}
@@ -1009,6 +1091,41 @@ export function StackedColumnChart({
           </div>
         </div>
       </div>
+
+      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet, di luar scroll container agar tak terpotong) */}
+      {activeItem && tooltipPos && (
+        <div
+          style={computeTooltipStyle(tooltipPos, 215, 130)}
+          className="tooltip-enter pointer-events-none absolute z-30 hidden w-48 rounded-xl border border-slate-200 bg-white/95 p-3 text-left shadow-lg backdrop-blur-[2px] sm:block"
+        >
+          <p className="text-[10px] font-bold uppercase tracking-wider text-green-700">
+            Detail Inspeksi
+          </p>
+          <p className="mt-0.5 text-xs font-bold text-slate-900">{activeItem.label}</p>
+          <div className="mt-2 space-y-1 text-xs tabular-nums">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 rounded-full bg-green-700" />
+                Laik
+              </span>
+              <span className="font-bold text-slate-900">{activeItem.laik}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 rounded-full bg-red-600" />
+                Perlu Perbaikan
+              </span>
+              <span className="font-bold text-slate-900">{activeItem.perlu}</span>
+            </div>
+            <div className="flex items-center justify-between border-t border-slate-100 pt-1">
+              <span className="font-medium text-slate-600">Total</span>
+              <span className="font-bold text-green-800">
+                {activeItem.laik + activeItem.perlu} inspeksi
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {data.length > 6 && (
         <p className="mt-1 text-center text-[10px] text-slate-400 sm:hidden">
@@ -1027,9 +1144,15 @@ export function HorizontalStackedBarChart({
   onDownload,
   downloading = false,
   animationKey,
+  tooltipTitle = 'Detail Inspeksi',
+  emptyText = 'Belum ada data pada filter ini.',
+  collapseLabel = 'Ringkas ke 8 Teratas',
+  expandLabel,
 }) {
   const [activeIdx, setActiveIdx] = useState(null)
+  const [tooltipPos, setTooltipPos] = useState(null)
   const [showAll, setShowAll] = useState(false)
+  const cardRef = useRef(null)
   const pointerTypeRef = useRef('mouse')
 
   const displayed = showAll ? data : data.slice(0, 8)
@@ -1038,16 +1161,29 @@ export function HorizontalStackedBarChart({
   const ticks = [0, 1, 2, 3, 4].map((i) => Math.round((i / 4) * axisMax))
   const activeItem = activeIdx !== null ? displayed[activeIdx] || null : null
 
+  function updateCursor(e) {
+    if (!cardRef.current || (e.pointerType || 'mouse') === 'touch') return
+    const rect = cardRef.current.getBoundingClientRect()
+    setTooltipPos({
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    })
+  }
+
   function handleEnter(idx, e) {
     pointerTypeRef.current = e.pointerType || 'mouse'
     if (pointerTypeRef.current !== 'touch') {
       setActiveIdx(idx)
+      updateCursor(e)
     }
   }
 
   function handleLeave(e) {
     if ((e.pointerType || 'mouse') !== 'touch') {
       setActiveIdx(null)
+      setTooltipPos(null)
     }
   }
 
@@ -1061,10 +1197,11 @@ export function HorizontalStackedBarChart({
 
   return (
     <div
+      ref={cardRef}
       onClick={() => {
         if (pointerTypeRef.current === 'touch') setActiveIdx(null)
       }}
-      className="card-enter flex h-full flex-col rounded-2xl border border-green-100 bg-white p-4 shadow-sm transition-shadow duration-200 hover:shadow-md sm:p-5"
+      className="card-enter relative flex h-full flex-col rounded-2xl border border-green-100 bg-white p-4 shadow-sm transition-shadow duration-200 hover:shadow-md sm:p-5"
     >
       <ChartCardHeader
         title={title}
@@ -1102,12 +1239,13 @@ export function HorizontalStackedBarChart({
 
       {displayed.length === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-slate-200 py-12 text-sm text-slate-400">
-          Belum ada data lokasi pada filter ini.
+          {emptyText}
         </div>
       ) : (
         <div
           key={animationKey}
           className="flex-1 space-y-1.5"
+          onPointerMove={updateCursor}
           onPointerLeave={handleLeave}
         >
           {displayed.map((d, idx) => {
@@ -1118,7 +1256,7 @@ export function HorizontalStackedBarChart({
 
             return (
               <div
-                key={d.label}
+                key={d.key || d.label}
                 onPointerEnter={(e) => handleEnter(idx, e)}
                 onPointerDown={(e) => {
                   pointerTypeRef.current = e.pointerType || 'mouse'
@@ -1167,36 +1305,6 @@ export function HorizontalStackedBarChart({
                     {total}
                   </span>
                 </div>
-
-                {/* Tooltip floating desktop */}
-                {isActive && (
-                  <div className="tooltip-enter pointer-events-none absolute -top-1 left-1/3 z-20 hidden w-56 -translate-y-full rounded-xl border border-slate-200 bg-white/98 p-3 text-left shadow-lg sm:block">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-green-700">
-                      Detail Lokasi
-                    </p>
-                    <p className="mt-0.5 text-xs font-bold text-slate-900">{d.label}</p>
-                    <div className="mt-1.5 space-y-1 text-xs tabular-nums">
-                      <div className="flex justify-between">
-                        <span className="inline-flex items-center gap-1.5 text-slate-600">
-                          <span className="h-2 w-2 rounded-full bg-green-700" />
-                          Laik
-                        </span>
-                        <span className="font-bold text-slate-900">{d.laik}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="inline-flex items-center gap-1.5 text-slate-600">
-                          <span className="h-2 w-2 rounded-full bg-red-600" />
-                          Perlu Perbaikan
-                        </span>
-                        <span className="font-bold text-slate-900">{d.perlu}</span>
-                      </div>
-                      <div className="flex justify-between border-t border-slate-100 pt-1">
-                        <span className="font-medium text-slate-600">Total</span>
-                        <span className="font-bold text-green-800">{total} inspeksi</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
             )
           })}
@@ -1213,6 +1321,41 @@ export function HorizontalStackedBarChart({
         </div>
       )}
 
+      {/* Floating Tooltip Mengikuti Kursor (Desktop / Tablet) */}
+      {activeItem && tooltipPos && (
+        <div
+          style={computeTooltipStyle(tooltipPos, 240, 130)}
+          className="tooltip-enter pointer-events-none absolute z-30 hidden w-56 rounded-xl border border-slate-200 bg-white/95 p-3 text-left shadow-lg backdrop-blur-[2px] sm:block"
+        >
+          <p className="text-[10px] font-bold uppercase tracking-wider text-green-700">
+            {tooltipTitle}
+          </p>
+          <p className="mt-0.5 text-xs font-bold text-slate-900">{activeItem.label}</p>
+          <div className="mt-1.5 space-y-1 text-xs tabular-nums">
+            <div className="flex justify-between">
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 rounded-full bg-green-700" />
+                Laik
+              </span>
+              <span className="font-bold text-slate-900">{activeItem.laik}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                <span className="h-2 w-2 rounded-full bg-red-600" />
+                Perlu Perbaikan
+              </span>
+              <span className="font-bold text-slate-900">{activeItem.perlu}</span>
+            </div>
+            <div className="flex justify-between border-t border-slate-100 pt-1">
+              <span className="font-medium text-slate-600">Total</span>
+              <span className="font-bold text-green-800">
+                {activeItem.laik + activeItem.perlu} inspeksi
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {data.length > 8 && (
         <button
           type="button"
@@ -1222,7 +1365,11 @@ export function HorizontalStackedBarChart({
           }}
           className="mt-3 self-center rounded-lg border border-green-200 bg-green-50/70 px-3 py-1.5 text-xs font-semibold text-green-800 transition hover:bg-green-100"
         >
-          {showAll ? 'Ringkas ke 8 Lokasi Teratas' : `Tampilkan Semua Lokasi (${data.length})`}
+          {showAll
+            ? collapseLabel
+            : expandLabel
+              ? expandLabel(data.length)
+              : `Tampilkan Semua (${data.length})`}
         </button>
       )}
     </div>

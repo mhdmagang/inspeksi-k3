@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { CalendarDays, ChevronDown, ChevronUp, ClipboardList } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { buildCategoryLookup, fetchEquipmentCategories } from '../lib/categoryStore'
 import {
   KATEGORI_LABEL,
   formatTanggalID,
   getEquipmentConfig,
+  getFrekuensiLabel,
   isNegativeAnswer,
 } from '../lib/helpers'
 
@@ -19,7 +21,13 @@ function getTodayLocal() {
   return `${year}-${month}-${day}`
 }
 
-function getBadgeAspek(nilai) {
+function getBadgeAspek(nilai, eqConfig = null) {
+  if (eqConfig?.positiveValue && nilai === eqConfig.positiveValue) {
+    return 'bg-green-100 text-green-700'
+  }
+  if (eqConfig?.negativeValue && nilai === eqConfig.negativeValue) {
+    return 'bg-red-100 text-red-700'
+  }
   if (POSITIVE_BADGE_VALUES.has(nilai)) return 'bg-green-100 text-green-700'
   if (isNegativeAnswer(nilai)) return 'bg-red-100 text-red-700'
   return 'bg-slate-200 text-slate-700'
@@ -28,22 +36,35 @@ function getBadgeAspek(nilai) {
 export default function DetailAlat() {
   const { kode } = useParams()
   const [asset, setAsset] = useState(null)
+  const [categories, setCategories] = useState([])
   const [inspections, setInspections] = useState([])
   const [loading, setLoading] = useState(true)
   const [openId, setOpenId] = useState(null)
 
   const today = getTodayLocal()
+  const categoryLookup = useMemo(() => buildCategoryLookup(categories), [categories])
 
   useEffect(() => {
+    let active = true
+
     async function load() {
       setLoading(true)
-      const { data: assetData } = await supabase
-        .from('assets')
-        .select('*')
-        .eq('kode_alat', (kode || '').toUpperCase())
-        .maybeSingle()
+      const [assetRes, catRes] = await Promise.all([
+        supabase
+          .from('assets')
+          .select('*')
+          .eq('kode_alat', (kode || '').toUpperCase())
+          .maybeSingle(),
+        fetchEquipmentCategories().catch(() => ({ rows: [], error: true })),
+      ])
 
+      if (!active) return
+
+      const assetData = assetRes.data || null
       setAsset(assetData)
+      if (!catRes?.error && Array.isArray(catRes?.rows)) {
+        setCategories(catRes.rows)
+      }
 
       if (assetData) {
         const { data: insData } = await supabase
@@ -52,12 +73,21 @@ export default function DetailAlat() {
           .eq('asset_id', assetData.id)
           .order('tanggal_inspeksi', { ascending: false })
 
+        if (!active) return
         setInspections(insData || [])
         if (insData && insData.length > 0) setOpenId(insData[0].id)
+      } else {
+        setInspections([])
+        setOpenId(null)
       }
+
       setLoading(false)
     }
+
     load()
+    return () => {
+      active = false
+    }
   }, [kode])
 
   if (loading) {
@@ -79,7 +109,10 @@ export default function DetailAlat() {
     )
   }
 
-  const eqConfig = getEquipmentConfig(asset.kategori)
+  const eqConfig = categoryLookup.configMap[asset.kategori] ?? getEquipmentConfig(asset.kategori)
+  const katLabel =
+    categoryLookup.labelMap[asset.kategori] || KATEGORI_LABEL[asset.kategori] || asset.kategori
+  const freqLabel = eqConfig?.frekuensiLabel || getFrekuensiLabel(asset.kategori)
   const noteLabel = (eqConfig?.noteLabel || 'Keterangan').replace(/\s*\(opsional\)/i, '')
 
   const badgeStatus = (s) =>
@@ -92,11 +125,11 @@ export default function DetailAlat() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs font-semibold uppercase tracking-wide text-green-700">
-                {KATEGORI_LABEL[asset.kategori] || asset.kategori} • {asset.kode_alat}
+                {katLabel} • {asset.kode_alat}
               </p>
               {eqConfig?.frekuensi === 'semester' && (
                 <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                  {eqConfig.frekuensiLabel}
+                  {freqLabel}
                 </span>
               )}
             </div>
@@ -298,7 +331,7 @@ export default function DetailAlat() {
                       </div>
                     )}
 
-                    {/* Tampilan APAR, Hydrant, 9 alat baru, dan data riwayat lama */}
+                    {/* Tampilan APAR, Hydrant, kategori dinamis, dan data riwayat lama */}
                     {checklistEntries.length > 0 && (
                       <div className="space-y-1.5">
                         {checklistEntries.map(([label, nilai]) => {
@@ -310,7 +343,7 @@ export default function DetailAlat() {
                             >
                               <span className="text-slate-700">{label}</span>
                               <span
-                                className={`shrink-0 rounded px-2 py-0.5 text-xs font-semibold ${getBadgeAspek(nilaiText)}`}
+                                className={`shrink-0 rounded px-2 py-0.5 text-xs font-semibold ${getBadgeAspek(nilaiText, eqConfig)}`}
                               >
                                 {nilaiText}
                               </span>
@@ -320,17 +353,98 @@ export default function DetailAlat() {
                       </div>
                     )}
 
-                    {/* Isian teks tambahan (contoh: jenis bahan Spill Kit) */}
+                    {/* Isian tambahan (teks, angka vs standar, & kalender kedaluwarsa) */}
                     {isianTambahanEntries.length > 0 && (
                       <div className="space-y-1.5">
                         {isianTambahanEntries.map(([key, info]) => {
-                          const label = typeof info === 'object' && info !== null ? info.label : key
-                          const val = typeof info === 'object' && info !== null ? info.value : info
+                          const isObj = typeof info === 'object' && info !== null
+                          const label = String((isObj ? info.label : '') || key)
+                            .replace(/:\s*$/, '')
+                            .trim()
+                          const rawVal = isObj ? info.value : info
+                          const hasValue =
+                            rawVal !== null &&
+                            rawVal !== undefined &&
+                            String(rawVal).trim() !== ''
+                          const type = isObj ? String(info.type || 'text').toLowerCase() : 'text'
+
+                          if (type === 'number' && hasValue) {
+                            const aktual = Number(rawVal)
+                            const unit = info.unit ? ` ${String(info.unit).trim()}` : ''
+                            const hasStandar =
+                              info.standar !== null &&
+                              info.standar !== undefined &&
+                              info.standar !== '' &&
+                              Number.isFinite(Number(info.standar))
+                            const std = hasStandar ? Number(info.standar) : null
+                            const kurang =
+                              std !== null && Number.isFinite(aktual) && aktual < std
+
+                            return (
+                              <div
+                                key={key}
+                                className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-slate-700">{label}</p>
+                                  {std !== null && (
+                                    <p className="text-[11px] text-slate-500">
+                                      Standar: {std}
+                                      {unit}
+                                    </p>
+                                  )}
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded px-2 py-0.5 text-xs font-semibold ${
+                                    std === null
+                                      ? 'bg-slate-100 text-slate-800'
+                                      : kurang
+                                        ? 'bg-red-100 text-red-700'
+                                        : 'bg-green-100 text-green-700'
+                                  }`}
+                                >
+                                  {std !== null && Number.isFinite(aktual)
+                                    ? `${aktual} / ${std}${unit}`
+                                    : `${Number.isFinite(aktual) ? aktual : String(rawVal).trim()}${unit}`}
+                                </span>
+                              </div>
+                            )
+                          }
+
+                          if (type === 'date' && hasValue) {
+                            const dateStr = String(rawVal).slice(0, 10)
+                            const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+                            const expired = Boolean(info.isExpiry && isValidDate && dateStr < today)
+
+                            return (
+                              <div
+                                key={key}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-sm"
+                              >
+                                <span className="text-slate-700">{label}</span>
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`text-xs font-semibold ${
+                                      expired ? 'text-red-700' : 'text-slate-800'
+                                    }`}
+                                  >
+                                    {isValidDate ? formatTanggalID(dateStr) : String(rawVal).trim()}
+                                  </span>
+                                  {expired && (
+                                    <span className="rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                                      Kedaluwarsa
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )
+                          }
+
                           return (
                             <div key={key} className="rounded-lg bg-white px-3 py-2 text-sm">
                               <p className="text-xs font-medium text-slate-500">{label}</p>
                               <p className="mt-0.5 font-semibold text-slate-800">
-                                {String(val || '-')}
+                                {hasValue ? String(rawVal).trim() : '-'}
                               </p>
                             </div>
                           )

@@ -3,8 +3,10 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Calendar,
   CheckCircle2,
   Database,
+  Hash,
   Info,
   Loader2,
   Lock,
@@ -12,6 +14,7 @@ import {
   Plus,
   Save,
   Trash2,
+  Type,
   X,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -19,6 +22,7 @@ import CategoryIcon, {
   CATEGORY_COLOR_OPTIONS,
   CATEGORY_ICON_OPTIONS,
 } from './CategoryIcon'
+import CustomSelect from './CustomSelect'
 import {
   DEFAULT_CATEGORY_META,
   buildSeedRowsFromHelpers,
@@ -26,6 +30,17 @@ import {
   normalizeCategoryRow,
   slugifyCategory,
 } from '../lib/categoryStore'
+
+const FREKUENSI_OPTIONS = [
+  { value: 'bulanan', label: 'Bulanan' },
+  { value: 'semester', label: 'Per Semester (1×/Semester)' },
+]
+
+const FIELD_TYPE_META = [
+  { value: 'text', label: 'Teks Singkat', Icon: Type },
+  { value: 'number', label: 'Angka / Jumlah', Icon: Hash },
+  { value: 'date', label: 'Kalender / Tgl', Icon: Calendar },
+]
 
 function createEmptyDraft(nextOrder = 130) {
   return {
@@ -50,13 +65,31 @@ function createEmptyDraft(nextOrder = 130) {
   }
 }
 
+function createExtraField(type = 'text') {
+  return {
+    key: '',
+    type,
+    label: '',
+    placeholder:
+      type === 'number'
+        ? 'mis. 2'
+        : type === 'date'
+          ? ''
+          : 'mis. Bahan penyerap kimia...',
+    helperText: '',
+    unit: '',
+    standar: '',
+    isExpiry: type === 'date',
+    required: false,
+  }
+}
+
 export default function AdminCategoryManager({ onCategoriesChanged }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
   const [busyAction, setBusyAction] = useState('')
-  const [banner, setBanner] = useState(null) // { type: 'ok' | 'err', text: string }
+  const [banner, setBanner] = useState(null)
 
-  // Modal tambah/edit
   const [editorOpen, setEditorOpen] = useState(false)
   const [isNew, setIsNew] = useState(true)
   const [slugTouched, setSlugTouched] = useState(false)
@@ -123,7 +156,13 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
     setDraft({
       ...row,
       items: row.items.length > 0 ? [...row.items] : row.form_mode === 'p3k' ? [] : [''],
-      text_fields: row.text_fields.map((f) => ({ ...f })),
+      text_fields: row.text_fields.map((f) => ({
+        ...f,
+        type: f.type || 'text',
+        unit: f.unit || '',
+        standar: f.standar !== null && f.standar !== undefined ? String(f.standar) : '',
+        isExpiry: Boolean(f.isExpiry),
+      })),
     })
     setFormErr('')
     setEditorOpen(true)
@@ -188,7 +227,6 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
     const [moved] = reordered.splice(index, 1)
     reordered.splice(targetIdx, 0, moved)
 
-    // Rapikan ulang nilai urutan agar tidak ada angka kembar
     const updates = reordered.map((item, idx) => ({
       slug: item.slug,
       urutan: (idx + 1) * 10,
@@ -253,7 +291,6 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
     }
   }
 
-  // Helper manipulasi daftar pertanyaan di modal
   function updateItemText(idx, value) {
     setDraft((prev) => {
       const next = [...prev.items]
@@ -284,14 +321,10 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
     })
   }
 
-  // Helper manipulasi isian teks tambahan di modal
-  function addTextField() {
+  function addTextField(type = 'text') {
     setDraft((prev) => ({
       ...prev,
-      text_fields: [
-        ...prev.text_fields,
-        { key: '', label: '', placeholder: '', helperText: '', required: false },
-      ],
+      text_fields: [...prev.text_fields, createExtraField(type)],
     }))
   }
 
@@ -328,25 +361,56 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
     if (isNew && rows.some((r) => r.slug === slug)) {
       return setFormErr(`Slug "${slug}" sudah digunakan. Gunakan nama/slug lain.`)
     }
-    if (draft.form_mode === 'checklist') {
-      if (!pos || !neg) return setFormErr('Label tombol positif dan negatif wajib diisi.')
-      if (pos.toLowerCase() === neg.toLowerCase()) {
-        return setFormErr('Label tombol positif dan negatif tidak boleh sama.')
-      }
-      if (cleanItems.length === 0) {
-        return setFormErr('Minimal tambahkan 1 pertanyaan checklist.')
-      }
-    }
 
+    const usedKeys = new Set()
     const cleanTextFields = draft.text_fields
       .filter((f) => f.label.trim())
-      .map((f, idx) => ({
-        key: slugifyCategory(f.key || f.label) || `isian_${idx + 1}`,
-        label: f.label.trim(),
-        placeholder: (f.placeholder || '').trim(),
-        helperText: (f.helperText || '').trim(),
-        required: Boolean(f.required),
-      }))
+      .map((f, idx) => {
+        const baseKey = slugifyCategory(f.key || f.label) || `isian_${idx + 1}`
+        let uniqueKey = baseKey
+        let counter = 2
+        while (usedKeys.has(uniqueKey)) {
+          uniqueKey = `${baseKey}_${counter}`
+          counter += 1
+        }
+        usedKeys.add(uniqueKey)
+
+        const rawType = String(f.type || 'text').toLowerCase()
+        const type = rawType === 'number' || rawType === 'date' ? rawType : 'text'
+        const standarNum =
+          type === 'number' && f.standar !== '' && f.standar !== null && f.standar !== undefined
+            ? Number(f.standar)
+            : null
+
+        return {
+          key: uniqueKey,
+          type,
+          label: f.label.trim(),
+          placeholder: (f.placeholder || '').trim(),
+          helperText: (f.helperText || '').trim(),
+          unit: type === 'number' ? (f.unit || '').trim() : '',
+          standar:
+            standarNum !== null && Number.isFinite(standarNum) && standarNum >= 0
+              ? standarNum
+              : null,
+          isExpiry: type === 'date' ? Boolean(f.isExpiry) : false,
+          required: Boolean(f.required),
+        }
+      })
+
+    if (draft.form_mode === 'checklist') {
+      if (cleanItems.length > 0) {
+        if (!pos || !neg) return setFormErr('Label tombol positif dan negatif wajib diisi.')
+        if (pos.toLowerCase() === neg.toLowerCase()) {
+          return setFormErr('Label tombol positif dan negatif tidak boleh sama.')
+        }
+      }
+      if (cleanItems.length === 0 && cleanTextFields.length === 0) {
+        return setFormErr(
+          'Minimal tambahkan 1 pertanyaan checklist atau 1 isian tambahan (teks/angka/kalender).'
+        )
+      }
+    }
 
     const payload = normalizeCategoryRow({
       ...draft,
@@ -397,7 +461,7 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
       {/* Header */}
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Jenis Alat & Pertanyaan Form</h2>
+          <h2 className="text-lg font-bold text-slate-900">Jenis Alat &amp; Pertanyaan Form</h2>
           <p className="mt-0.5 text-xs text-slate-600">
             Tambah jenis alat K3 baru, ubah urutan kartu, atau edit daftar pertanyaan checklist.
           </p>
@@ -483,6 +547,15 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
               busyAction === `move-${row.slug}` ||
               busyAction === `del-${row.slug}`
 
+            const countText = row.text_fields.filter((f) => (f.type || 'text') === 'text').length
+            const countNum = row.text_fields.filter((f) => f.type === 'number').length
+            const countDate = row.text_fields.filter((f) => f.type === 'date').length
+            const extraParts = [
+              countText > 0 ? `${countText} teks` : null,
+              countNum > 0 ? `${countNum} angka` : null,
+              countDate > 0 ? `${countDate} kalender` : null,
+            ].filter(Boolean)
+
             return (
               <div
                 key={row.slug}
@@ -529,10 +602,10 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
                         <>
                           {' '}
                           • <strong>{row.items.length}</strong> pertanyaan
-                          {row.text_fields.length > 0 && (
-                            <> + {row.text_fields.length} isian teks</>
-                          )}{' '}
-                          • Opsi: {row.positive_value}/{row.negative_value}
+                          {extraParts.length > 0 && <> + {extraParts.join(', ')}</>}
+                          {row.items.length > 0 && (
+                            <> • Opsi: {row.positive_value}/{row.negative_value}</>
+                          )}
                         </>
                       )}
                     </p>
@@ -604,11 +677,11 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
       {/* Modal Tambah / Edit */}
       {editorOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+          className="modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
           onClick={() => !saving && setEditorOpen(false)}
         >
           <div
-            className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl"
+            className="modal-panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header Modal */}
@@ -728,21 +801,20 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Frekuensi Inspeksi
                   </label>
-                  <select
+                  <CustomSelect
                     value={draft.frekuensi}
-                    onChange={(e) => {
-                      const val = e.target.value
+                    options={FREKUENSI_OPTIONS}
+                    onChange={(val) =>
                       setDraft((prev) => ({
                         ...prev,
                         frekuensi: val,
                         frekuensi_label: val === 'semester' ? '1×/Semester' : '',
                       }))
-                    }}
-                    className="min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
-                  >
-                    <option value="bulanan">Bulanan</option>
-                    <option value="semester">Per Semester (1×/Semester)</option>
-                  </select>
+                    }
+                    shape="rounded"
+                    ariaLabel="Frekuensi inspeksi"
+                    buttonClassName="min-h-10 text-sm"
+                  />
                 </div>
 
                 <div>
@@ -942,84 +1014,190 @@ export default function AdminCategoryManager({ onCategoriesChanged }) {
                     </div>
                   </div>
 
-                  {/* Isian Teks Tambahan (Opsional) */}
+                  {/* Isian Tambahan: Teks Singkat, Angka/Jumlah, & Kalender (seperti Kotak P3K) */}
                   <div className="space-y-2.5 border-t border-slate-100 pt-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <div>
                         <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                          Isian Teks Tambahan (Opsional)
+                          Isian Tambahan (Opsional)
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Contoh: kolom keterangan bahan/isi seperti poin 10 pada Spill Kit.
+                          Tambahkan isian teks singkat, angka jumlah (vs standar), atau kalender seperti Kotak P3K.
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={addTextField}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>Tambah Isian</span>
-                      </button>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => addTextField('text')}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Type className="h-3.5 w-3.5 text-slate-500" />
+                          <span>+ Teks</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => addTextField('number')}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                        >
+                          <Hash className="h-3.5 w-3.5" />
+                          <span>+ Angka</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => addTextField('date')}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                        >
+                          <Calendar className="h-3.5 w-3.5" />
+                          <span>+ Kalender</span>
+                        </button>
+                      </div>
                     </div>
 
-                    {draft.text_fields.map((tf, idx) => (
-                      <div
-                        key={idx}
-                        className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-slate-500">
-                            Isian Tambahan #{idx + 1}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => removeTextField(idx)}
-                            className="text-xs font-semibold text-rose-600 hover:underline"
-                          >
-                            Hapus
-                          </button>
+                    {draft.text_fields.map((tf, idx) => {
+                      const fType = tf.type || 'text'
+                      return (
+                        <div
+                          key={idx}
+                          className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="mr-1 text-[11px] font-semibold text-slate-500">
+                                #{idx + 1}
+                              </span>
+                              {FIELD_TYPE_META.map(({ value, label: tLabel, Icon }) => {
+                                const active = fType === value
+                                return (
+                                  <button
+                                    key={value}
+                                    type="button"
+                                    onClick={() =>
+                                      updateTextField(idx, {
+                                        type: value,
+                                        ...(value === 'date' && tf.type !== 'date'
+                                          ? { isExpiry: true }
+                                          : {}),
+                                      })
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                                      active
+                                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    <Icon className="h-3 w-3" />
+                                    <span>{tLabel}</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => removeTextField(idx)}
+                              className="text-xs font-semibold text-rose-600 hover:underline"
+                            >
+                              Hapus
+                            </button>
+                          </div>
+
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <input
+                              type="text"
+                              value={tf.label}
+                              onChange={(e) => updateTextField(idx, { label: e.target.value })}
+                              placeholder={
+                                fType === 'date'
+                                  ? 'Label tanggal * (mis. Tgl Kedaluwarsa Filter)'
+                                  : fType === 'number'
+                                    ? 'Label jumlah * (mis. Jumlah Sarung Tangan)'
+                                    : 'Label pertanyaan *'
+                              }
+                              className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none sm:col-span-2"
+                            />
+
+                            {fType === 'number' && (
+                              <>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={tf.standar ?? ''}
+                                  onChange={(e) =>
+                                    updateTextField(idx, { standar: e.target.value })
+                                  }
+                                  placeholder="Standar minimal (opsional, mis. 2)"
+                                  className="min-h-9 rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  value={tf.unit || ''}
+                                  onChange={(e) =>
+                                    updateTextField(idx, { unit: e.target.value })
+                                  }
+                                  placeholder="Satuan (opsional, mis. pcs, pasang, bar)"
+                                  className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                                />
+                              </>
+                            )}
+
+                            {fType !== 'date' && (
+                              <input
+                                type="text"
+                                value={tf.placeholder}
+                                onChange={(e) =>
+                                  updateTextField(idx, { placeholder: e.target.value })
+                                }
+                                placeholder="Placeholder contoh isian"
+                                className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                              />
+                            )}
+
+                            <input
+                              type="text"
+                              value={tf.helperText}
+                              onChange={(e) =>
+                                updateTextField(idx, { helperText: e.target.value })
+                              }
+                              placeholder="Catatan kecil di bawah label (opsional)"
+                              className={`min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none ${
+                                fType === 'date' ? 'sm:col-span-2' : ''
+                              }`}
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4">
+                            {fType === 'date' && (
+                              <label className="inline-flex items-center gap-2 text-xs text-amber-900">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(tf.isExpiry)}
+                                  onChange={(e) =>
+                                    updateTextField(idx, { isExpiry: e.target.checked })
+                                  }
+                                  className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                                />
+                                <span>
+                                  Tandai sebagai tanggal kedaluwarsa (peringatan ≤ 60 hari)
+                                </span>
+                              </label>
+                            )}
+
+                            <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(tf.required)}
+                                onChange={(e) =>
+                                  updateTextField(idx, { required: e.target.checked })
+                                }
+                                className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                              />
+                              <span>Wajib diisi oleh inspektor</span>
+                            </label>
+                          </div>
                         </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          <input
-                            type="text"
-                            value={tf.label}
-                            onChange={(e) => updateTextField(idx, { label: e.target.value })}
-                            placeholder="Label pertanyaan *"
-                            className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none sm:col-span-2"
-                          />
-                          <input
-                            type="text"
-                            value={tf.placeholder}
-                            onChange={(e) =>
-                              updateTextField(idx, { placeholder: e.target.value })
-                            }
-                            placeholder="Placeholder contoh isian"
-                            className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
-                          />
-                          <input
-                            type="text"
-                            value={tf.helperText}
-                            onChange={(e) =>
-                              updateTextField(idx, { helperText: e.target.value })
-                            }
-                            placeholder="Catatan kecil di bawah label"
-                            className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                        <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(tf.required)}
-                            onChange={(e) =>
-                              updateTextField(idx, { required: e.target.checked })
-                            }
-                            className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
-                          />
-                          <span>Wajib diisi oleh inspektor</span>
-                        </label>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 </>
               )}
